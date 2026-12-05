@@ -29,6 +29,16 @@ PYTHONPATH=. python3 examples/tinygpu/vector_add.py
 
 This runs the current scaffold flow (device capabilities, buffer allocation, kernel placeholder) and prints TODOs for simulator/FPGA integration.
 
+## Edge LLM Decode (decode-first, market-focused)
+
+Added a batch=1 decode direction (memory/data-movement first): 1.5B–7B INT4, 2k/8k ctx, KV INT8 option, SKU A/B/C (68/102/136 GB/s LPDDR5/5X).
+
+- Spec/plan: `docs/edge-llm-decode-spec.md`, `docs/decode-build-plan.md`
+- Models/sims: `python3 examples/llm_decode_roofline.py`, `python3 examples/dma_scratchpad_microbench.py`, `python3 examples/gemm_tile_microbench.py`, `python3 examples/decode_step_sim.py`
+- RTL reference path: `examples/rtl/` (DMA + double-buffered scratchpad + INT4 GEMV `decode_top`, paged KV address generator, attention decode stub, `tb_decode_top.sv`)
+
+Measured reference: 64KB linear DMA BW util 87.95% (lat=20,out=32, >85% pass); INT4 GEMV keeps up with SKU B (204 MACs/cycle needed @1GHz, 256 lanes); paged-KV INT8 max_err 0.0009; end-to-end 7B INT4 @2k SKU B 23.80 tok/s, 42.02 ms/tok, 1.98 tok/s/W, roofline gap 9.3%; iverilog decode_top RTL sim PASS.
+
 ## Related work
 
 This project is developed independently and builds on lessons from prior open-source GPU experimentation. A companion Linux kernel/driver exploration for tiny-gpu bring-up lives in a separate repository.
