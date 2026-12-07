@@ -44,6 +44,20 @@ class Device(ABC):
     def copy_from_device(self, buf: Buffer) -> Any:
         ...
 
+    def map_buffer(self, buf: Buffer) -> memoryview:
+        """Return zero-copy host view when unified memory is available.
+
+        Echo-style default: avoid redundant host<->device copies on UMA.
+        Backends may override; default uses Buffer.host_view.
+        """
+        if buf.host_view is not None:
+            return buf.host_view
+        raise NotImplementedError("zero-copy map not available on this backend; use copy_to/from_device")
+
+    def alloc_shared(self, size_bytes: int, dtype: str = "i32") -> Buffer:
+        """Allocate a shared/unified buffer (zero-copy preferred)."""
+        return self.alloc(size_bytes, dtype=dtype)
+
     @abstractmethod
     def compile(self, name: str, source: Any) -> Kernel:
         """Compile/load a kernel. `source` may be ISA words, asm, or IR (backend-defined)."""
