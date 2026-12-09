@@ -109,6 +109,36 @@ mmio[REG(0x10)] = 1;      // START
 // poll STATUS or wait for UIO interrupt
 ```
 
+## Chipyard bridge registers (wrapper at `0x8000`)
+
+In Chipyard the accelerator is reached through `GraphicsPeripheral.scala`, which
+serializes AXI4-Lite into MMIO because the block is a blackbox. These offsets are
+the **wrapper's** register file, distinct from the accelerator map above:
+
+| Offset | Name | R/W | Description |
+|---:|---|---:|---|
+| `0x00` | `CTRL` | WO | `[0]` write-transaction go, `[1]` read-transaction go (self-clearing) |
+| `0x04` | `AWADDR` | RW | address for the wrapped block's AXI-Lite slave |
+| `0x08` | `WDATA` | RW | write data |
+| `0x0C` | `WSTRB` | RW | write strobes, reset `0xF` |
+| `0x10` | `ARADDR` | RW | read address |
+| `0x14` | `STATUS` | RO | `[0]` write done, `[1]` read done, `[2]` write bus error, `[3]` read bus error |
+| `0x18` | `RDATA` | RO | captured read data |
+| `0x1C` | `BRIDGE_ID` | RO | `0x54475055` ("TGPU"); proves the register node is live |
+| `0x20` | `PIXELS` | RO | `pixels_written` passthrough from the accelerator |
+| `0x24` | `IRQ` | RO | the accelerator's `irq` output level |
+
+To read accelerator register `0x14` (`STATUS`), for example: write `ARADDR=0x14`,
+write `CTRL=2`, poll the wrapper's `STATUS` until bit 1, then read `RDATA`.
+
+One transaction in flight; `fence` between programming and polling. The
+accelerator's own pixel writes go out a TL client coupled to **SBUS**, so they
+traverse L2 like CPU misses - which is the point of the integration, see
+`docs/coherence-experiment.md`.
+
+The `IRQ` register exposes the pin level so interrupt delivery can at least be
+observed; nothing yet routes it to the PLIC.
+
 ## Compatibility notes
 
 - v0.1 is intentionally simple (single triangle/flat color). Future versions can add command buffers, texture descriptors, vector kernels, and DMA queues.

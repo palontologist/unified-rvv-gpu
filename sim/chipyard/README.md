@@ -208,6 +208,23 @@ one-line summaries; bulk tables come back through the htif exit code as
 `(tag << 24) | value`, which is why `run_perf_baseline.sh` runs one metric per
 simulator invocation.
 
+## Graphics-in-SoC (coherency experiment)
+
+```bash
+cp sim/chipyard/GraphicsPeripheral.scala \
+   <chipyard>/generators/chipyard/src/main/scala/example/
+cp sim/chipyard/chipyard.config.GraphicsRocketConfig.scala \
+   <chipyard>/generators/chipyard/src/main/scala/config/GraphicsRocketConfig.scala
+# add ONE line to generators/chipyard/src/main/scala/DigitalTop.scala:
+#   with chipyard.example.CanHavePeripheryGraphics
+make -C <chipyard>/sims/verilator CONFIG=chipyard.GraphicsRocketConfig
+make gfx-run
+```
+
+`GraphicsBlackBox` loads `graphics_accel_axi.sv`, `rasterizer.sv` and
+`framebuffer_if.sv` from `tiny-gpu/src` (override with the `tinygpu.rtl` system
+property). See `docs/coherence-experiment.md`.
+
 ## Caveats (important)
 
 - **Scaffold, not signoff**: DMA TL client assumes 128-bit TL beat and simple single-outstanding behavior; for real bus widths you must adapt beat packing/width conversion.
