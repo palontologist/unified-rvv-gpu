@@ -13,3 +13,6 @@ build/
 dist/
 *.egg-info/
 .pytest_cache/
+
+# bare-metal RISC-V test images (rebuilt by sim/chipyard/Makefile)
+*.riscv

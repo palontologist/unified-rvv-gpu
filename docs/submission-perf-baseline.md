@@ -1,0 +1,232 @@
+# Submission-path perf baseline (CPU -> accelerator)
+
+Status: **first measured baseline**. Harness: Chipyard 1.15 + Verilator 5.040,
+`chipyard.DecodeKvRocketConfig` (Rocket RV64GC, `decode_kv` MMIO at 0x7000,
+DMA TL client on SBUS). Source: `sim/chipyard/decode_kv_perf_test.c`,
+driver `sim/chipyard/run_perf_baseline.sh`. Date: 2026-12-09.
+
+Evidence label: **cycle-accurate simulation of real RTL**, not FPGA or silicon.
+Units are core cycles (`mcycle`) and RTL perf-counter deltas. No nanosecond or
+GB/s claim here - see "Converting to bandwidth" below.
+
+Reproducibility: identical binaries are bit-deterministic, but the numbers move by
+a few cycles when the test's own code layout changes (adding a UART byte counter
+shifted the 1024-beat figure from 6168 to 6171, 0.05%). Treat differences under
+about 1% as code-layout noise, not as an effect of a hardware change.
+
+## What this measures, and why these three terms
+
+The DMA engine increments `total_cycles` only in its RUN state, so the RTL
+counter is data-plane time and excludes CPU work. The CPU window therefore
+decomposes as:
+
+```
+cpu_cycles        = doorbell -> completion observed (mcycle window)
+accel_cycles      = dma_total_cycles delta (RUN state only)
+overhead          = cpu_cycles - accel_cycles - poll_granularity
+                    (poll_granularity ~= one MMIO read, the delay between the
+                     DMA finishing and the next poll noticing)
+```
+
+Two rules that materially change the numbers, both learned the hard way:
+
+1. **Snapshot perf counters outside the timed window.** When the snapshot reads
+   sat inside it, `-DFIELD` let `-O2` delete the unused ones and shrink the
+   window, so `cpu` and `accel` came from different runs and disagreed
+   (`stall > accel`, and 1024 beats reported 570 cycles). After the fix the
+   ordering `stall <= accel <= cpu` holds and cycles/beat agrees across sizes.
+2. **Spin-waiting overlaps the DMA, so it is not additive.** An earlier version
+   subtracted `polls x read_cost`, which folded most of the window away and made
+   overhead look like ~0. Only the granularity error is additive.
+
+## Results
+
+### T0 control plane (cycles)
+
+| Item | Meaning | Cycles |
+|---|---|---|
+| T0.1 `mmio_read` | mean per read, back-to-back (pipelined throughput, not single-op latency) | 12 |
+| T0.2 `write_issue` | mean per posted write, back-to-back | 13 |
+| T0.3 `write+readback` | write then dependent read, serialized | 23 |
+| T0.4 `program_job` | the five descriptor writes, no doorbell | 57 |
+| T0.5 `empty_roundtrip` | submit -> observe completion with `len_beats=0` (zero data-plane work) | 107 |
+
+### T1 amortization (cycles)
+
+| beats | bytes | cpu | accel | stall | polls | overhead | cyc/beat | data-plane share |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 16 | 92 | 6 | 5 | 0 | 62 | 92.0 | 6.5% |
+| 4 | 64 | 105 | 24 | 20 | 1 | 57 | 26.3 | 22.9% |
+| 16 | 256 | 183 | 96 | 80 | 5 | 63 | 11.4 | 52.5% |
+| 64 | 1024 | 466 | 384 | 320 | 22 | 58 | 7.3 | 82.4% |
+| 256 | 4096 | 1642 | 1540 | 1283 | 96 | 78 | 6.4 | 93.8% |
+| 1024 | 16384 | 6266 | 6168 | 5143 | 385 | 74 | 6.1 | 98.4% |
+
+Ordering holds at every size (`stall <= accel <= cpu`), and steady-state cost per
+beat is flat at **6.0 cycles**: 384/64 = 1540/256 = 6168/1024 = 6.02. That
+flatness is the signature of a latency-bound single-outstanding path rather than
+a size-dependent one.
+
+### Reproducibility (second run, same config)
+
+| beats | accel (run 1 -> 2) | cyc/beat | data-plane share |
+|---:|---:|---:|---:|
+| 1 | 6 -> 6 | 6.00 | 6.5% -> 6.8% |
+| 4 | 24 -> 24 | 6.00 | 22.9% -> 22.2% |
+| 16 | 96 -> 96 | 6.00 | 52.5% -> 53.9% |
+| 64 | 384 -> 385 | 6.02 -> 6.02 | 82.4% -> 81.6% |
+| 256 | 1540 -> 1538 | 6.02 -> 6.01 | 93.8% -> 94.3% |
+| 1024 | 6168 -> 6171 | 6.02 -> 6.03 | 98.4% -> 98.7% |
+
+T0 absolutes moved by 1-10 cycles (read 12->11, program 57->61, round trip
+107->97) with no change to the ordering or conclusions. **Accelerator-side counts
+reproduce to <=1 cycle at every size**, so the data plane is the reliable signal
+and the small control-plane absolutes are not.
+
+## Findings
+
+**1. Per-job control-plane cost is flat at ~57-78 cycles, and my prior estimate
+was wrong.** I expected hundreds of cycles of submission overhead per draw
+(9-11 MMIO writes at tens of cycles each). Measured: programming five descriptor
+registers costs 57 cycles, the full submit -> observe-completion round trip costs
+107 cycles with zero data movement, and the derived per-job overhead stays
+essentially constant (62, 57, 63, 58, 78, 74) while the transfer grows 1024x.
+That flatness is the point: **submission is a fixed cost, not a per-byte tax.**
+Consequence: **command-buffer submission is not urgent for the decode path.** At
+~70 cycles/job, 200 GEMV jobs per token cost ~14k cycles, negligible against the
+~42 ms/token budget in `edge-llm-decode-spec.md`. It matters for very small jobs,
+and for a graphics path submitting thousands of tiny draws per frame.
+
+**2. Break-even is ~12 beats; real amortization starts around 256 beats.**
+Overhead (~70 cycles) equals data-plane time (6 cycles/beat) at about 12 beats,
+i.e. **~192 bytes**, where the data-plane share is only 52.5% at 16 beats. The
+90% threshold is crossed at 256 beats (**4 KiB**). Practical rule for the
+runtime: batch into descriptors of a few KiB or more. Per-tile or per-row
+submission is fine; per-element submission is not.
+
+**3. The binding constraint is cycles per beat, and it lives in the wrapper.**
+`decode_kv_top` instantiates the DMA with `MAX_OUTSTANDING=32`, but
+`DecodeKvPeripheral.scala` gates issue with `tl.a.valid := ... && !dmaActive`:
+exactly one 16-byte Get in flight, fully assembled before the next request. The
+engine believes it has 32 slots; the bus hands it one. Corroborating evidence in
+the table: 83% of RUN cycles are counted as stalls (5143/6168), which is what a
+serialized request/response loop looks like.
+
+**4. Do not read 6.0 cycles/beat as hardware - it is a SimDRAM artifact.** This
+harness's memory model answers in a handful of cycles. Real LPDDR5X latency is on
+the order of 100-150 ns, so the same single-outstanding loop would pay roughly
+the full memory latency per 16-byte beat. Bandwidth-delay product, **analytic and
+not measured**:
+
+| Assumption (1 GHz, 150 ns latency, 102 GB/s SKU B target) | Value |
+|---|---|
+| Bytes that must be in flight to saturate 102 GB/s | ~15,300 B (~950 x 16 B beats) |
+| Delivered BW with 1 beat in flight | ~107 MB/s |
+| Delivered BW with the RTL's 32 beats in flight | ~3.4 GB/s |
+
+So queue depth alone will not close the gap: ~950 concurrent 16-byte beats is not
+a sane queue. Reaching that bandwidth needs **wider beats and bursts** (AXI
+256/512-bit, or an L2-facing read that sustains a row), not just a larger
+`MAX_OUTSTANDING`. This is the most important open number behind the decode-first
+claim, and it is still unproven.
+
+**5. The block-level 87.95% DMA utilization does not transfer to the SoC.** That
+figure comes from `sim/verilator`, a block harness with a modeled 40-stage
+response pipeline. Any bandwidth claim resting on it is unfounded at SoC level
+until the wrapper is fixed and this baseline is re-run.
+
+## Converting to bandwidth (do this explicitly, never implicitly)
+
+`bytes/cycle` is the portable number: 16 B / 6.0 cyc = **2.67 B/cycle** in this
+simulation. Multiply by the clock you actually have:
+
+| Clock | Source | Bytes/s at 2.67 B/cyc |
+|---|---|---|
+| 33 MHz | Sky130 macro, 30 ns period (`openlane-macro-results.md`) | ~89 MB/s |
+| 100 MHz | plausible Artix-7 target for this block | ~267 MB/s |
+| 1 GHz | assumption in `edge-llm-decode-spec.md` | ~2.7 GB/s |
+
+At 1 GHz that is ~2.7 GB/s against a 102 GB/s target. Finding 4 says the real gap
+is larger, because the memory model's latency is idealized. Report the clock, or
+report cycles only.
+
+## Gates
+
+| Gate | Threshold | Status |
+|---|---|---|
+| Byte-count correctness | `dma_bytes_moved` delta == `beats x 16` | PASS (enforced; run fails otherwise) |
+| Counter coherence | `stall <= accel <= cpu` | PASS at all six sizes |
+| Per-job overhead | <= 500 cycles | PASS (57-78 cycles) |
+| Data-plane share | >= 90% at >= 4 KiB | PASS (93.8% at 4 KiB, 98.4% at 16 KiB) |
+| DMA utilization | >= 85% of bus capability | **NOT EVALUABLE** - one request in flight, and the memory model's latency is idealized. Fix the wrapper, then measure against a real latency figure. |
+
+## The harness UART: root cause and fix
+
+**Symptom.** Every `puts()` in `decode_kv_mmio_test.c` and
+`decode_kv_stress_test.c` silently produced nothing, so all bring-up evidence in
+`decode-kv-verification-results.md` actually rests on **exit codes**, not on any
+printed text.
+
+**Cause - two independent problems in the testchipip SimUART at 0x10020000**
+(not a 16550; regmap is `txdata` 0x00 with bit31 = full, `txctrl` 0x08 bit0 =
+`txen`, `div` 0x18):
+
+1. `txen` resets to **0**, so the transmitter never runs. The existing tests
+   never set it.
+2. `div` must be programmed to **4344**, not the 868 the generated code suggests.
+   `UARTAdapter.sv` decodes `io_uart_txd` with a `UARTRx` at a hardcoded
+   `io_div = 16'h364` (868), but clocked by `_source_1_clk`; `TestHarness.sv`
+   instantiates that as `ClockSourceAtFreqMHz(PERIOD=10.0)` = **100 MHz**, while
+   the SoC runs on `PERIOD=2.0` = **500 MHz**. The device prescaler counts SoC
+   cycles, so matching the adapter needs `869 * 5 - 1 = 4344`. With a small div
+   the device shifts ~100x faster than the adapter samples, so the adapter sees
+   an idle-high line and decodes a single `0xFF` - which is what
+   `+uartlog` produced.
+
+**Fix (software only, no rebuild):**
+
+```c
+*(volatile uint32_t *)(0x10020000u + 0x18) = 4344u;  /* div, 115200 baud */
+*(volatile uint32_t *)(0x10020000u + 0x08) = 1u;     /* txen */
+```
+
+Verified: `probe_out.c` prints `OK`, and `make perf-summary` prints
+`PERF rt=97 prog=57 oh=75 cpb=6`, which agrees with the exit-code baseline
+(round trip ~100 cycles, per-job overhead ~75, 6 cycles/beat).
+
+**The remaining limit is baud, not correctness.** This is a real 115200-baud
+link: ~86.9 µs of *simulated* time per character, which at ~48 µs-sim per wall
+second is **~2 s of wall time per character**. A 24-character summary line cost
+105 s. Also note Verilator stops the instant `tohost` is written, so a program
+must idle for `chars x 43450` core cycles before exiting or the tail is lost
+(`uart_drain()` does this).
+
+Practical guidance:
+
+- Short markers, assertion messages and one-line summaries: **use the UART**.
+- Bulk tables: keep using the htif exit code (`(tag << 24) | value`), which is
+  why `run_perf_baseline.sh` does one metric per run.
+- For genuinely fast host-side output, the options are a `UARTRx` divisor
+  regenerated at a lower value (simulator rebuild) or testchipip's TileLink
+  serial path (`serial_tl_0` is present in this harness), which is byte-level and
+  runs at bus speed rather than 115200 baud.
+
+## Next steps
+
+1. Make the SoC DMA path bandwidth-representative, then re-measure: multiple
+   outstanding Gets in `DecodeKvPeripheral.scala` (widen `IdRange`, track
+   responses in order) **and** wider beats or bursts. `cyc/beat` is the
+   pass/fail signal. Until then, no decode-bandwidth claim from this harness
+   means anything for LPDDR.
+2. Give the memory model a realistic latency figure (or move to the FPGA) so
+   bytes/cycle becomes bytes/second. The BDP table above is analytic, not
+   measured.
+3. SimUART TX is fixed (see below) but limited to 115200 baud. To emit full
+   tables in a single run, move to the TileLink serial path (`serial_tl_0` is
+   already present in this harness) rather than raising baud in the adapter.
+4. Add T2: CPU -> framebuffer in shared DRAM -> CPU readback, the unified-memory
+   milestone. Note `graphics_accel_axi.sv` uses an internal framebuffer with
+   `FB_BASE` informational, so graphics write-back bandwidth is currently
+   unmeasurable.
+5. Add T3: CPU work concurrent with DMA, to measure mutual interference on the
+   shared bus. The single-outstanding client will mask contention until step 1.

@@ -40,6 +40,8 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | Paged KV address generator | 16 tokens/page, 256 entries | Verified | `kv_pager.sv`, KV sweep |
 | Unified DRAM (CPU + DMA) | single address space | Verified (sim) | `sim/chipyard`, `sim/renode` |
 | LPDDR5/5X bandwidth profiles | SKU A/B/C = 68/102/136 GB/s | Spec (modeled) | `docs/edge-llm-decode-spec.md`, `bandwidth-playbook.md` |
+| Submission-path latency | ~70 cyc/job, 107 cyc round trip | Verified (sim) | `docs/submission-perf-baseline.md` |
+| SoC-level DMA throughput | steady-state bytes/cycle | **Verified, and limiting**: 6.0 cyc per 16 B beat = 2.67 B/cyc | `docs/submission-perf-baseline.md`; wrapper issues 1 outstanding Get (`DecodeKvPeripheral.scala`) |
 | Coherent accelerator port | hardware coherence | Not implemented | see `memory-model.md` |
 
 ## Control plane / software
@@ -73,3 +75,13 @@ roofline gap. Treat these as models until measured on the FPGA board.
 - No coherent accelerator port; buffers rely on software maintenance.
 - IRQ path is not implemented in the verified test flow (polling only).
 - ASIC work is a macro proof, not a packaged chip.
+- **SoC DMA is latency-bound**: the Chipyard wrapper issues one 16 B Get at a
+  time, so the block-level 87.95% utilization does not transfer. Needs more
+  outstanding requests *and* wider beats/bursts before any LPDDR bandwidth claim
+  is defensible (`docs/submission-perf-baseline.md`).
+- **Harness UART is silent unless configured correctly** (testchipip SimUART:
+  `txen` resets 0, and `div` must be 4344 because the adapter decodes at 868 on a
+  100 MHz clock while the SoC runs at 500 MHz). Bring-up tests in
+  `decode-kv-verification-results.md` are evidenced by exit codes, not by the
+  progress text they print. Fixed and verified in
+  `docs/submission-perf-baseline.md`; throughput stays 115200 baud.

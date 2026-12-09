@@ -76,9 +76,64 @@ Run it:
 make run    # or: ../../../chipyard/sims/verilator/simulator-chipyard.harness-chipyard.DecodeKvRocketConfig decode_kv_mmio_test.riscv
 ```
 
+## Perf baseline (submission path)
+
+`decode_kv_perf_test.c` measures the CPU->accelerator submission path in two
+tiers: T0 control-plane micro-costs (MMIO read/write, programming a descriptor,
+empty-job round trip) and T1 amortization (the same DMA at 1..1024 beats). All
+numbers are **core cycles from `mcycle`** plus the RTL's own
+`dma_total_cycles`/`dma_stall_cycles` deltas, so they are portable across
+Verilator, FPGA and the Sky130 macro. See `docs/submission-perf-baseline.md`.
+
+```bash
+# one metric per run (see the output-channel note below)
+nix shell nixpkgs#pkgsCross.riscv64-embedded.buildPackages.gcc --command \
+  bash -lc './run_perf_baseline.sh'
+
+# or a single case: CASE 0..5 = sizes[1,4,16,64,256,1024], FIELD 0=cpu 1=accel 2=stall 3=polls 4=overhead
+make perf-one CASE=5 FIELD=1
+```
+
+`make perf-run` builds the whole sweep and prints it to the UART, which is
+currently silent on this harness - use `run_perf_baseline.sh` for numbers.
+
+## Output channel: SimUART needs txen + div=4344
+
+The harness UART is testchipip **SimUART**, not a 16550 (regmap: `txdata` at 0x00
+with bit31 = full, `txctrl` at 0x08 bit0 = `txen`, `div` at 0x18). Two things
+silently kill TX, and the existing tests hit both:
+
+1. `txen` resets to **0** - the transmitter never runs unless software sets it.
+2. `div` must be **4344**. `UARTAdapter.sv` decodes `io_uart_txd` at a hardcoded
+   `io_div = 16'h364` (868) but on `_source_1_clk` = **100 MHz**
+   (`ClockSourceAtFreqMHz(PERIOD=10.0)`), while the SoC runs at **500 MHz**
+   (`PERIOD=2.0`). The device counts SoC cycles, so the match is `869*5 - 1`.
+   With a small div the adapter only ever sees the idle-high line and emits a
+   single `0xFF`.
+
+```c
+*(volatile uint32_t *)(0x10020000u + 0x18) = 4344u;  /* div */
+*(volatile uint32_t *)(0x10020000u + 0x08) = 1u;     /* txen */
+```
+
+Verified by `probe_out.c` (prints `OK`) and `make perf-summary`
+(prints `PERF rt=97 prog=57 oh=75 cpb=6`).
+
+**Consequence for old tests:** the `puts()` progress text in
+`decode_kv_mmio_test.c` and `decode_kv_stress_test.c` never appeared, so the
+evidence in `docs/decode-kv-verification-results.md` is **exit codes only**, not
+the quoted strings.
+
+**Throughput limit:** this is a real 115200-baud link - ~87 µs of sim time per
+character, about **2 s of wall time per character**. Use it for markers and
+one-line summaries; bulk tables come back through the htif exit code as
+`(tag << 24) | value`, which is why `run_perf_baseline.sh` runs one metric per
+simulator invocation.
+
 ## Caveats (important)
 
 - **Scaffold, not signoff**: DMA TL client assumes 128-bit TL beat and simple single-outstanding behavior; for real bus widths you must adapt beat packing/width conversion.
+- **SoC DMA throughput is latency-bound**: the TL client keeps one 16-byte Get in flight, while the block harness overrides `MAX_OUTSTANDING` to 32. Expect far lower utilization here than the block-level 87.95%, and raise `MAX_OUTSTANDING` in `DecodeKvTL` before judging decode bandwidth.
 - `mem_rsp_rdata` wiring assumes full 128-bit `tl.d.bits.data` visibility; confirm against your Chipyard/TL params.
 - No interrupts/queueing; polling MMIO only.
 - Verilog blackbox paths are absolute (easy to make portable with a resource/copy step).

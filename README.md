@@ -39,6 +39,8 @@ Added a batch=1 decode direction (memory/data-movement first): 1.5B–7B INT4, 2
 
 Measured reference: 64KB linear DMA BW util 87.95% (lat=20,out=32, >85% pass); INT4 GEMV keeps up with SKU B (204 MACs/cycle needed @1GHz, 256 lanes); paged-KV INT8 max_err 0.0009; end-to-end 7B INT4 @2k SKU B 23.80 tok/s, 42.02 ms/tok, 1.98 tok/s/W, roofline gap 9.3%; iverilog decode_top RTL sim PASS.
 
+Scope note: the 87.95% figure is **block-level** (`sim/verilator`, modeled 40-stage response pipeline). Measured at SoC level through Chipyard, the submission path costs only ~57-78 cycles per job, but the DMA delivers 6.0 cycles per 16-byte beat (2.67 B/cycle) because the peripheral wrapper keeps one request in flight - so no LPDDR bandwidth number is yet substantiated. See `docs/submission-perf-baseline.md`.
+
 ## Related work
 
 This project is developed independently and builds on lessons from prior open-source GPU experimentation. A companion Linux kernel/driver exploration for tiny-gpu bring-up lives in a separate repository.
