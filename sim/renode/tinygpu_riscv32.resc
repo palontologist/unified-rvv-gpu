@@ -1,0 +1,6 @@
+$name?="tinygpu"
+mach create $name
+machine LoadPlatformDescription @/home/palontologist/Downloads/dev/tiny-gpu/sim/renode/tinygpu_riscv32.repl
+sysbus LoadELF @/tmp/tinygpu_mmio_test32.elf
+showAnalyzer uart0
+start
