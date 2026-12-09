@@ -28,6 +28,8 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | Triangle rasterizer | 16.16 fixed point | RTL | `rasterizer.sv` (Renode ABI model PASS) |
 | Texture unit | nearest/bilinear | RTL | `texture_unit.sv` |
 | Framebuffer IF | RGBA8888, stride | RTL | `framebuffer_if.sv` |
+| AXI4-Lite accel wrapper | reg map + IRQ + reset | Verified (sim) | `test/test_graphics_accel_axi.py` PASS (tiny-gpu) |
+| **Shared-memory framebuffer** | GPU writes RGBA to CPU-addressable DRAM | **Verified (sim)** | `test/test_graphics_shared_fb.py`: CPU pre-fills sentinel, GPU renders 661 px to `FB_BASE`, CPU reads back + CRC32 `0x0b613437`; `FB_WRITES` matched the memory model, 0 drops, 0 bus errors, no duplicate pixels |
 | HDMI scanout | 640x480@60 RGB888 | RTL (FPGA top) | `fpga/top_artix7.sv`, XDC pins |
 | Programmable shaders | RVV vector path | Spec | - |
 
@@ -71,6 +73,15 @@ roofline gap. Treat these as models until measured on the FPGA board.
 
 ## Known gaps
 
+- **Shared-memory framebuffer verified only against a memory model.** The cocotb
+  test attaches an AXI4-Lite slave as DRAM and plays the CPU: it pre-fills a
+  sentinel, the GPU renders into that address range, and the test reads it back
+  and CRCs it (661 pixels, `FB_WRITES` == model writes, CRC32 `0x0b613437`). That
+  proves the write path, addressing, and completion ordering. It does **not**
+  exercise a real caching CPU: the cache-maintenance and coherency questions in
+  `memory-model.md` remain open until the block is attached in Chipyard.
+- The graphics block is not yet integrated into the Chipyard SoC; only
+  `decode_kv` is. No bandwidth measurement exists for graphics writeback.
 - No unified RVV core RTL yet (the central gap).
 - No coherent accelerator port; buffers rely on software maintenance.
 - IRQ path is not implemented in the verified test flow (polling only).

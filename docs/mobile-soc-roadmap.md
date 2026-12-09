@@ -42,13 +42,13 @@ A mobile-capable unified architecture:
 4. Same buffer is readable by CPU without explicit device copy (or with explicit copy only as fallback).
 
 **Hardware tasks**
-- [ ] Wrap `rasterizer.sv`, `texture_unit.sv`, `framebuffer_if.sv` behind a standard bus (AXI-Lite control + AXI/TileLink memory). *(TileLink MMIO peripheral exists for decode_kv and is verified; AXI-Lite graphics wrapper not done.)*
-- [x] Add MMIO control/status/IRQ registers. *(decode_kv control/status verified; IRQ line not implemented - polling only.)*
-- [ ] Add framebuffer DMA/master or shared-memory port.
-- [ ] Integrate display controller + DDR memory controller. *(HDMI parallel-RGB scanout RTL exists in the Artix-7 top; no DDR controller yet.)*
+- [x] Wrap `rasterizer.sv`, `texture_unit.sv`, `framebuffer_if.sv` behind a standard bus (AXI-Lite control + AXI/TileLink memory). *(AXI4-Lite graphics wrapper `src/graphics_accel_axi.sv` verified in cocotb; TileLink MMIO peripheral exists for decode_kv.)*
+- [x] Add MMIO control/status/IRQ registers. *(decode_kv control/status verified; graphics `IRQ_STATUS` W1C verified. The `irq` output pin itself is not asserted-checked in any test, and no interrupt is delivered to a CPU yet - polling only.)*
+- [x] Add framebuffer DMA/master or shared-memory port. *(v2 wrapper streams pixels out an AXI4-Lite master at `FB_BASE + y*FB_STRIDE + x*4`; CPU/GPU shared-memory round trip verified in `test/test_graphics_shared_fb.py`. Single outstanding write, no bursts.)*
+- [ ] Integrate display controller + DDR memory controller. *(HDMI parallel-RGB scanout RTL exists in the Artix-7 top; no DDR controller yet. Scan-out still reads the internal framebuffer model, not the shared DRAM buffer.)*
 
 **Software tasks**
-- [x] Bare-metal test: write MMIO, launch draw, poll IRQ/done. *(decode_kv: MMIO + DMA + GEMM + KV + ATTN verified on Chipyard/Verilator, block harness and Renode; graphics ABI verified in Renode.)*
+- [x] Bare-metal test: write MMIO, launch draw, poll IRQ/done. *(decode_kv: MMIO + DMA + GEMM + KV + ATTN verified on Chipyard/Verilator, block harness and Renode; graphics ABI verified in Renode and now against the real RTL in cocotb.)*
 - [ ] Linux UIO prototype: userspace submits command buffers.
 - [ ] Benchmark: software render vs accelerator render.
 

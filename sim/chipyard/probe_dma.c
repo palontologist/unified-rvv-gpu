@@ -29,6 +29,8 @@
 #define REG_CNT_ISSUED 0x9C
 #define REG_CNT_RESPIN 0xA0
 #define REG_CNT_DELIV  0xA4
+#define REG_DONE_MASK  0xA8   /* one bit per assembly slot marked complete */
+#define REG_PTRS       0xAC   /* [4:0] nextId [9:5] qhead [14:10] qtail [19:15] headId */
 
 #define UART        0x10020000u
 #define UART_TXDATA 0x00
@@ -70,7 +72,7 @@ int main(void) {
     puts1("V"); putu(ver); puts1(" ");
 
     wr(REG_DMA_DEPTH, 8);
-    wr(REG_DMA_LAT, 20);
+    wr(REG_DMA_LAT, 0);      /* depth alone, no latency injection: isolate one variable */
     uint32_t st = rd(REG_DMA_CLIENT);
     /* [7:0] in flight, [15:8] depth, [23:16] latency */
     puts1("d"); putu((st >> 8) & 0xFF);
@@ -96,6 +98,8 @@ int main(void) {
     puts1(" i"); putu(rd(REG_CNT_ISSUED));   /* tl.a fires */
     puts1(" r"); putu(rd(REG_CNT_RESPIN));   /* tl.d fires */
     puts1(" d"); putu(rd(REG_CNT_DELIV));    /* given to the DMA */
+    puts1(" m"); putu(rd(REG_DONE_MASK));    /* slots marked complete */
+    puts1(" p"); putu(rd(REG_PTRS));         /* queue/id pointers */
     puts1(" q"); putu(st & 0xFF);
     puts1(done ? " OK\n" : " TO\n");
 

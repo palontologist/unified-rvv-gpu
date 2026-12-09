@@ -77,3 +77,27 @@ bit; the done bit alone can be stale from the previous descriptor.
 - Unified vs device-local memory for the LPDDR platform.
 - IOMMU/SMMU presence (none today) and DMA address-width limits.
 - Cacheable vs uncached mapping policy per buffer class.
+
+## 7. What has since been demonstrated
+
+The shared-buffer contract now has a passing test against real RTL:
+`test/test_graphics_shared_fb.py` pre-fills a sentinel in a memory model,
+launches a draw, and confirms the accelerator's pixels land at
+`FB_BASE + y*FB_STRIDE + x*4` where the CPU side can read them - 661 pixels,
+`FB_WRITES` equal to the memory's observed write count, zero out-of-range
+fragments, zero error responses, full-word strobes only, and no duplicate
+pixels (distinct pixels written == write count).
+
+What that does **not** cover, and where the questions above still bite:
+
+- The "CPU" in that test is a Python dictionary, not a caching core. Dirty
+  lines, flush/invalidate ordering, and the fence-vs-coherence distinction in
+  section 2 are untested until the block is attached in Chipyard.
+- Completion is observed by polling. The `irq` output exists in RTL but no test
+  asserts a CPU actually receives it, so the interrupt half of the handoff is
+  still unproven.
+- Scan-out still reads the internal framebuffer model rather than the shared
+  DRAM buffer, so there are currently two copies of the image on the display
+  path - the exact thing the unified design argues against.
+- Write path is one outstanding, un-burstified 32-bit write. Fine for 640x480
+  (needs ~0.15 B/cycle); it is not the path to any bandwidth target.
