@@ -7,7 +7,8 @@ module decode_kv_top #(
     parameter DATA_BITS = 128,
     parameter SPAD_ADDR_BITS = 12,
     parameter LANES = 8,
-    parameter HEAD_DIM = 8
+    parameter HEAD_DIM = 8,
+    parameter DMA_MAX_OUTSTANDING = 32
 ) (
     input wire clk,
     input wire reset,
@@ -77,7 +78,7 @@ module decode_kv_top #(
     wire [DATA_BITS-1:0] spad_a_rdata; wire spad_b_we; wire [SPAD_ADDR_BITS-1:0] spad_b_addr;
     wire [DATA_BITS-1:0] spad_b_wdata; wire [DATA_BITS-1:0] spad_b_rdata;
 
-    dma_engine #(.ADDR_BITS(ADDR_BITS), .DATA_BITS(DATA_BITS), .SPAD_ADDR_BITS(SPAD_ADDR_BITS), .MAX_OUTSTANDING(32)) u_dma (
+    dma_engine #(.ADDR_BITS(ADDR_BITS), .DATA_BITS(DATA_BITS), .SPAD_ADDR_BITS(SPAD_ADDR_BITS), .MAX_OUTSTANDING(DMA_MAX_OUTSTANDING)) u_dma (
         .clk(clk), .reset(reset),
         .desc_valid(dma_desc_valid), .desc_ready(dma_desc_ready),
         .desc_src_addr(dma_desc_src_addr), .desc_dst_spad(dma_desc_dst_spad),

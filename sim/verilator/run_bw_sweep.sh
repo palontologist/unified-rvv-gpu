@@ -7,8 +7,8 @@
 #
 # Usage: ./run_bw_sweep.sh [RTL_DIR]
 set -uo pipefail
-RTL="${1:-/home/palontologist/Downloads/dev/tiny-gpu/src}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+RTL="${1:-$HERE/../../examples/rtl}"
 WORK="${WORK:-$HOME/.tmp/opencode/dkv_bw}"
 DEPTHS=(1 2 4 8 16 32)
 LATS=(6 20 40 75 150)
