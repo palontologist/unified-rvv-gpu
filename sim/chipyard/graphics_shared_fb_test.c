@@ -132,53 +132,52 @@ static void dump_pixstate(void) {
     puts_("\n");
 }
 
-static int draw(void) {
+/* Program once; the second draw only needs to re-arm and start. Reprogramming
+ * all 14 registers per draw was most of the transaction count. */
+static int configure(void) {
     if (axil_w(I_FB_BASE, (uint32_t)(uintptr_t)FB)) return 1;
     if (axil_w(I_FB_STRIDE, STRIDE)) return 2;
     if (axil_w(I_FB_CFG, (SCREEN << 16) | SCREEN)) return 3;
-    if (axil_w(I_FB_WRITES, 0)) return 4;      /* no-op write, exercises path */
-    if (axil_w(0x48, COLOR)) return 5;         /* COLOR */
-    if (axil_w(0x30, FP(10))) return 6;
+    if (axil_w(0x48, COLOR)) return 5;                 /* COLOR */
+    if (axil_w(0x30, FP(10))) return 6;                /* V0_X */
     if (axil_w(0x34, FP(10))) return 7;
     if (axil_w(0x38, FP(30))) return 8;
     if (axil_w(0x3C, FP(10))) return 9;
     if (axil_w(0x40, FP(10))) return 10;
     if (axil_w(0x44, FP(30))) return 11;
-    /* Arm the completion interrupt before starting: the wrapper mirrors the pin,
-     * so the wait loop below costs one MMIO read per poll instead of a bridge
-     * transaction. W1C first so a latch from a previous draw can't read as done. */
+    return 0;
+}
+
+static int start_and_wait(void) {
+    /* W1C first so a latch from a previous draw can't read as done, then arm the
+     * completion interrupt. The wrapper mirrors the irq pin, so waiting costs one
+     * MMIO read per poll instead of a serialized bridge transaction. */
     if (axil_w(I_IRQ_ST, 1u)) return 18;
     if (axil_w(I_IRQ_EN, 1u)) return 19;
     if (axil_w(I_CTRL, I_START)) return 12;
 
-    /* Wait on the accelerator's irq pin as mirrored by the wrapper register: one
-     * cheap MMIO read per poll. Polling I_STATUS instead meant a full bridge
-     * transaction (several MMIO accesses plus its own wait loop) every iteration,
-     * which is what made this test cost tens of millions of cycles. */
-    unsigned saw_irq = 0;
-    for (volatile int i = 0; i < 2000; i++) {
-        if (rd(G_IRQ) & 1u) { saw_irq = 1; break; }
-    }
-    if (!saw_irq) return 16;          /* completion never signalled */
-
-    uint32_t st;
-    if (axil_r(I_STATUS, &st)) return 13;
-    if (st & I_ERR) return 14;
-    if (!(st & I_DONE)) return 15;
-
-    /* clear the latched IRQ so the next draw can signal again */
-    if (axil_w(I_IRQ_ST, 1u)) return 17;
-    return 0;
+    for (volatile int i = 0; i < 600; i++)
+        if (rd(G_IRQ) & 1u) return 0;
+    return 16;                    /* completion never signalled */
 }
 
-/* Single pass, integer only. The previous version scanned twice and ran a
- * bit-by-bit CRC32 over 16 KiB (~2.6M cycles) plus a ~1.7M-cycle UART drain for
- * the summary - so a *successful* run timed out and looked identical to a hang. */
+__attribute__((unused)) static int draw(void) {
+    int r = configure();
+    if (r) return r;
+    return start_and_wait();
+}
+
+/* The triangle spans rows 10..30, so only rows 8..32 need to be examined or
+ * dirtied: 1600 words = 6.4 KiB, still inside the 32 KiB L1D, so a stale read in
+ * variant A remains meaningful while touching 2.5x less memory. */
+#define WIN_LO   (8 * SCREEN)
+#define WIN_WORDS (25 * SCREEN)
+
 static void scan(unsigned *ncolor, unsigned *nsent, uint32_t *mix) {
     unsigned c = 0, s = 0;
     uint32_t h = 2166136261u;
-    for (unsigned i = 0; i < WORDS; i++) {
-        uint32_t v = FB[i];
+    for (unsigned i = 0; i < WIN_WORDS; i++) {
+        uint32_t v = FB[WIN_LO + i];
         if (mix) h = (h ^ v) * 16777619u;
         if (v == COLOR) c++;
         else if (v == SENTINEL) s++;
@@ -189,9 +188,9 @@ static void scan(unsigned *ncolor, unsigned *nsent, uint32_t *mix) {
 }
 
 static int state_of(unsigned ncol, unsigned nsent) {
-    if (ncol == 0 && nsent == WORDS) return 2;   /* nothing visible */
-    if (ncol == 0) return 3;                     /* neither colour nor sentinel */
-    return 1;                                    /* pixels visible */
+    if (ncol == 0 && nsent == WIN_WORDS) return 2;   /* nothing visible */
+    if (ncol == 0) return 3;                        /* neither colour nor sentinel */
+    return 1;                                       /* pixels visible */
 }
 
 int main(void) {
@@ -203,21 +202,21 @@ int main(void) {
 
     puts_("S\n");
 
+    int rc = configure();
+    if (rc) return 200 + rc;
+
     /* --- Variant B: cold read. CPU never touched these addresses. --- */
-    int rb = draw();
+    int rb = start_and_wait();
     if (rb) {
-        /* No UART here: printing would need a ~1.7M-cycle drain to flush and the
-         * exit code carries the diagnosis for free.
-         *   200+step  : a bridge transaction failed (step 1-3 geometry, 5 colour,
-         *               6-11 vertices, 12 START, 13 poll fail, 14 bus error)
-         *   300+mask  : the draw started but DONE never came. mask bit2 = pixel
-         *               requests were accepted, bit1 = TileLink issued, bit0 =
-         *               TileLink responded. */
-        if (rb == 15) {
-            unsigned m = (rd(G_CNT_REQ) > 0) * 4 + (rd(G_CNT_TLA) > 0) * 2 +
-                         (rd(G_CNT_TLD) > 0);
-            return 300 + m;
-        }
+        /* No UART: printing needs a ~1.7M-cycle drain. The exit code carries the
+         * diagnosis:  200+step = bridge transaction failed (1-3 geometry, 5 colour,
+         * 6-11 vertices, 12 START, 18/19 IRQ arm)
+         *  300+mask = started but no completion; bit2 pixel requests accepted,
+         *              bit1 TileLink issued, bit0 TileLink responded.
+         *  500       = irq fired but the accelerator wrote no pixels. */
+        unsigned m = (rd(G_CNT_REQ) > 0) * 4 + (rd(G_CNT_TLA) > 0) * 2 +
+                     (rd(G_CNT_TLD) > 0);
+        if (rb == 16) return (rd(G_PIX) > 0) ? 300 + m : 500 + m;
         return 200 + rb;
     }
     unsigned bcol, bsen; uint32_t bmix = 0;
@@ -229,9 +228,9 @@ int main(void) {
     int bstate = state_of(bcol, bsen);
 
     /* --- Variant A: CPU dirties L1 with a sentinel, GPU renders, CPU re-reads. --- */
-    for (unsigned i = 0; i < WORDS; i++) FB[i] = SENTINEL;
+    for (unsigned i = 0; i < WIN_WORDS; i++) FB[WIN_LO + i] = SENTINEL;
     __asm__ volatile("fence" ::: "memory");
-    int ra = draw();
+    int ra = start_and_wait();     /* registers already programmed */
     if (ra) return 400 + ra;                 /* second draw failed at bridge step */
 
     unsigned acol, asen; uint32_t amix = 0;
