@@ -167,30 +167,33 @@ __attribute__((unused)) static int draw(void) {
     return start_and_wait();
 }
 
-/* The triangle spans rows 10..30, so only rows 8..32 need to be examined or
- * dirtied: 1600 words = 6.4 KiB, still inside the 32 KiB L1D, so a stale read in
- * variant A remains meaningful while touching 2.5x less memory. */
-#define WIN_LO   (8 * SCREEN)
-#define WIN_WORDS (25 * SCREEN)
+/* Targeted probes, not a bulk scan. Measured: a 1600-word scan took the run from
+ * 7 s past its 300 s cap - roughly 1000 cycles per cold load, because this huge
+ * core is built with nMSHRs = 0, so L1 misses serialize at full L2/DRAM latency.
+ * The verdict only needs a handful of known pixels.
+ *
+ * Triangle is (10,10),(30,10),(10,30): inside means x>=10, y>=10, x+y <= ~38.
+ * Word index = y*64 + x, since STRIDE = 256 bytes = 64 words. */
+static const unsigned IN[6]  = { 12*64+12, 20*64+15, 14*64+20, 11*64+11,
+                                 12*64+20, 25*64+12 };
+static const unsigned OUT[3] = { 55*64+55, 60*64+10, 5*64+5 };
 
-static void scan(unsigned *ncolor, unsigned *nsent, uint32_t *mix) {
-    unsigned c = 0, s = 0;
-    uint32_t h = 2166136261u;
-    for (unsigned i = 0; i < WIN_WORDS; i++) {
-        uint32_t v = FB[WIN_LO + i];
-        if (mix) h = (h ^ v) * 16777619u;
-        if (v == COLOR) c++;
-        else if (v == SENTINEL) s++;
+/* Returns 1 if the CPU can see GPU-written pixels, 2 if every probed interior
+ * pixel still holds the value the CPU last wrote (a stale cached view), 3 for
+ * anything else. */
+static int probe(int prefilled) {
+    unsigned fresh = 0, stale = 0;
+    for (unsigned i = 0; i < 6; i++) {
+        uint32_t v = FB[IN[i]];
+        if (v == COLOR) fresh++;
+        else if (prefilled && v == SENTINEL) stale++;
     }
-    *ncolor = c;
-    *nsent = s;
-    *mix = h;
-}
-
-static int state_of(unsigned ncol, unsigned nsent) {
-    if (ncol == 0 && nsent == WIN_WORDS) return 2;   /* nothing visible */
-    if (ncol == 0) return 3;                        /* neither colour nor sentinel */
-    return 1;                                       /* pixels visible */
+    /* No pixel outside the triangle may be written: catches stride/offset bugs. */
+    for (unsigned i = 0; i < 3; i++)
+        if (FB[OUT[i]] == COLOR) return 3;
+    if (fresh) return 1;
+    if (prefilled && stale == 6) return 2;
+    return prefilled ? 3 : 2;
 }
 
 /* Stage limiter: run with -DSTAGE=n to stop after stage n. Each run prints
@@ -229,47 +232,45 @@ int main(void) {
         return 200 + rb;
     }
     if (STAGE <= 3) return 713;
-    unsigned bcol, bsen; uint32_t bmix = 0;
-#ifdef VERBOSE
-    scan(&bcol, &bsen, &bmix);
-#else
-    scan(&bcol, &bsen, (uint32_t *)0);
-#endif
-    int bstate = state_of(bcol, bsen);
+    int bstate = probe(0);          /* variant B: cold, CPU never touched these */
     if (STAGE <= 4) return 714;
 
-    /* --- Variant A: CPU dirties L1 with a sentinel, GPU renders, CPU re-reads. --- */
-    for (unsigned i = 0; i < WIN_WORDS; i++) FB[WIN_LO + i] = SENTINEL;
+    /* Snapshot the bridge's write counter. Without this, a stale-looking read in
+     * variant A cannot be distinguished from a second draw that wrote nothing at
+     * all - the counters showed 682 writes total after BOTH draws, so that
+     * confound is real, not hypothetical. */
+    uint32_t req_b = rd(G_CNT_REQ);
+
+    /* --- Variant A: CPU dirties exactly the probed lines, GPU renders, re-read. ---
+     * Only 6 stores: bulk prefill was as expensive as the bulk scan, for the same
+     * reason (nMSHRs = 0 serializes every cold access at full memory latency). */
+    for (unsigned i = 0; i < 6; i++) FB[IN[i]] = SENTINEL;
     __asm__ volatile("fence" ::: "memory");
     if (STAGE <= 5) return 715;
     int ra = start_and_wait();     /* registers already programmed */
     if (ra) return 400 + ra;                 /* second draw failed at bridge step */
     if (STAGE <= 6) return 716;
 
-    unsigned acol, asen; uint32_t amix = 0;
-#ifdef VERBOSE
-    scan(&acol, &asen, &amix);
-#else
-    scan(&acol, &asen, (uint32_t *)0);
-#endif
-    int astate = state_of(acol, asen);
+    int astate = probe(1);
+    uint32_t req_a = rd(G_CNT_REQ);
+
+    /* The verdict is only meaningful if the GPU really rewrote those pixels. */
+    if (req_a == req_b) return 1090 + astate;
 
 #ifdef VERBOSE
     uint32_t pix = rd(G_PIX);
     dump_pixstate();
-    puts_("B"); putu_(bcol); puts_(" "); putu_(bsen);
-    puts_(" A"); putu_(acol); puts_(" "); putu_(asen);
-    puts_(" P"); putu_(pix);
-    puts_(" H"); puthex_(bmix); puts_(" "); puthex_(amix);
+    puts_("P"); putu_(pix); puts_(" B"); putu_(bstate); puts_(" A"); putu_(astate);
     puts_("\n");
     for (volatile int i = 0; i < (int)(tx * 43450u + 20000u); i++) ;
 #endif
 
     /* exit = 1000 + 10*bstate + astate
-     *   state 1 = pixels visible to the CPU
-     *   state 2 = the whole region reads back as the sentinel / nothing drawn
-     *   state 3 = neither (unexpected content)
-     * So 1011 means both variants saw fresh pixels, and 1012 means variant A
-     * returned its own stale L1 lines - measured non-coherence. */
+     *   1 = the CPU can see GPU-written pixels
+     *   2 = variant B: nothing visible / variant A: all six probed pixels still
+     *       hold the value the CPU wrote there - a stale cached view
+     *   3 = unexpected content, including any write outside the triangle
+     * So 1012 is measured non-coherence and 1011 means the test did not
+     * discriminate. */
     return 1000 + bstate * 10 + astate;
 }

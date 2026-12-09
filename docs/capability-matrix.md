@@ -44,7 +44,8 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | LPDDR5/5X bandwidth profiles | SKU A/B/C = 68/102/136 GB/s | Spec (modeled) | `docs/edge-llm-decode-spec.md`, `bandwidth-playbook.md` |
 | Submission-path latency | ~70 cyc/job, 107 cyc round trip | Verified (sim) | `docs/submission-perf-baseline.md` |
 | SoC-level DMA throughput | steady-state bytes/cycle | **Verified, and limiting**: 6.0 cyc per 16 B beat = 2.67 B/cyc | `docs/submission-perf-baseline.md`; wrapper issues 1 outstanding Get (`DecodeKvPeripheral.scala`) |
-| Coherent accelerator port | hardware coherence | Not implemented | see `memory-model.md` |
+| Coherent accelerator port | hardware coherence | **Not implemented, and now measured as absent** | `docs/coherence-experiment.md`: cold CPU read sees GPU pixels; after the CPU dirties those lines and a `fence`, the GPU rewrites them and the CPU still reads its own values |
+| CPU readback of device memory | usable verification path | Slow: ~1000 cycles per cold access (`nMSHRs = 0` in this core) | same |
 
 ## Control plane / software
 
@@ -73,13 +74,13 @@ roofline gap. Treat these as models until measured on the FPGA board.
 
 ## Known gaps
 
-- **Shared-memory framebuffer verified only against a memory model.** The cocotb
-  test attaches an AXI4-Lite slave as DRAM and plays the CPU: it pre-fills a
-  sentinel, the GPU renders into that address range, and the test reads it back
-  and CRCs it (661 pixels, `FB_WRITES` == model writes, CRC32 `0x0b613437`). That
-  proves the write path, addressing, and completion ordering. It does **not**
-  exercise a real caching CPU: the cache-maintenance and coherency questions in
-  `memory-model.md` remain open until the block is attached in Chipyard.
+- **Shared-memory framebuffer verified at two levels.** Block level, against an
+  AXI4-Lite memory model in cocotb: CPU pre-fills a sentinel, GPU renders 661 px
+  to `FB_BASE`, CPU reads it back and CRCs it (`FB_WRITES` == model writes, CRC32
+  `0x0b613437`, 0 drops, 0 bus errors). SoC level, against a real caching Rocket
+  core: 682 pixel writes reach L2 and a cold CPU read sees them
+  (`docs/coherence-experiment.md`). The open question is no longer whether
+  addressing works but coherence - see the row above.
 - The graphics block is not yet integrated into the Chipyard SoC; only
   `decode_kv` is. No bandwidth measurement exists for graphics writeback.
 - No unified RVV core RTL yet (the central gap).

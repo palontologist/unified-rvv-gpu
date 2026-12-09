@@ -90,9 +90,19 @@ pixels (distinct pixels written == write count).
 
 What that does **not** cover, and where the questions above still bite:
 
-- The "CPU" in that test is a Python dictionary, not a caching core. Dirty
-  lines, flush/invalidate ordering, and the fence-vs-coherence distinction in
-  section 2 are untested until the block is attached in Chipyard.
+- Confirmed **in the SoC, with a real caching CPU**, by `docs/coherence-experiment.md`:
+  the accelerator draws 682 pixels, a cold CPU read returns them correctly, but
+  after the CPU writes six pixels and a `fence`, the GPU rewrites those same six
+  and the CPU **still reads its own values at all six**. Non-coherence is now a
+  measurement, not an assumption. Practical rule for the driver: before the CPU
+  reads memory an accelerator may have written, either map that buffer uncached or
+  invalidate the lines. A driver that spin-reads a flag in memory to detect
+  completion will hang or read stale data.
+- Same experiment, second finding: with `nMSHRs = 0` on this core, CPU-side bulk
+  reads of a device-written buffer cost ~1000 cycles per cold access. Readback
+  verification, `glReadPixels`-style paths, and any software post-processing of
+  GPU output pay that, and it will dominate frame timing long before GPU write
+  bandwidth does.
 - Completion is observed by polling. The `irq` output exists in RTL but no test
   asserts a CPU actually receives it, so the interrupt half of the handoff is
   still unproven.

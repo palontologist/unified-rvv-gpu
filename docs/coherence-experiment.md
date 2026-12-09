@@ -76,31 +76,87 @@ uses `nMSHRs = 0`, so the L1D has no miss-status holding registers and CPU-side
 loads serialize aggressively. That is worth remembering next to the
 bandwidth-delay-product table in `submission-perf-baseline.md`.
 
-## Cost of the serialized bridge (measured, not estimated)
+## Correction: the bridge was not the bottleneck
 
-The bridge works - variant B and the version read succeed - but it is slow in a
-way that matters for driver design, not just for this test.
+An earlier version of this document claimed a register access through the
+serialized bridge costs "thousands of cycles", roughly 100x worse than
+`decode_kv`'s native TL register map, based on how long these runs took. **That
+was wrong, and the measurement above refutes it:** stages 1-3 include the ID
+read, a version read, ten configuration writes *and a full 682-pixel draw*, and
+complete in 7 seconds of wall time. The bridge is fine.
 
-Observed: with poll budgets already cut to 40 (completion) and 200 (draw), the
-full two-variant run needs roughly 8M cycles, which at this simulator's ~48 us of
-simulated time per wall second is about 30 minutes of wall clock. The cost is not
-the loops; it is that **one accelerator register access is about 4 wrapper MMIO
-transactions plus up to 40 status polls**, and the test performs on the order of
-a thousand of them.
+The cost was the CPU's own cold memory accesses (~1000 cycles each, from
+`nMSHRs = 0`), which the test made thousands of. Attributing that to the bridge
+was an inference from wall-clock behaviour I had not decomposed - exactly the
+mistake the stage limiter exists to prevent.
 
-Consequences worth writing down:
-
-- A driver must not tunnel control through a register-serialized bridge. Real
-  integration should put the block's AXI4-Lite slave natively on the bus (Chipyard
-  `AXI4ToTL`, or a TL-native register map like `decode_kv` already uses, whose
-  measured per-job overhead was ~57-78 cycles against this bridge's thousands).
-- The ~13k-cycles-per-transaction figure makes any "many small MMIO draws" plan
-  (per-triangle submission) untenable, and is a stronger argument for command
-  buffers than the data-plane numbers were.
-- Test design must assume MMIO is expensive: bound polls tightly, fail fast, and
-  encode results in the exit code rather than UART (a 40-character UART line costs
-  ~1.7M cycles to drain at 115200 baud).
+Remaining, smaller conclusion about the bridge: it is serialized (one
+transaction in flight, several MMIO accesses each), so it is fine for control and
+would not suit a high-rate MMIO programming path. `decode_kv`'s native register
+map remains the better pattern.
 
 ## Results
 
-Pending.
+**Measured non-coherence confirmed.** `exit = 1012`, wall time 7 s.
+
+| Variant | Result | Meaning |
+|---|---|---|
+| **B (cold)** | state 1 | After the GPU draws, a CPU read of the same addresses returns the **drawn colour**. Pixels genuinely reach memory the CPU can read, through L2. |
+| **A (warm)** | state 2 | CPU writes a sentinel to six pixels, `fence`, GPU rewrites those same pixels, CPU reads back **the sentinel at all six**. The accelerator's data never became visible. |
+
+Phase costs (measured with `-DSTAGE=n`):
+
+| Phase | Wall | Note |
+|---|---|---|
+| Bridge ID + version read | 6 s | includes SoC boot |
+| + 10 configuration writes | 7 s | serialized bridge transactions are cheap |
+| + **first draw (682 pixel writes)** | 7 s | ~5k cycles; ~8 cycles/pixel end to end |
+| + 1600-word bulk scan | **>300 s** | ~1000 cycles per cold load |
+| + 1600-word bulk prefill | **>300 s** | same cause |
+
+The bulk memory phases were replaced with 6 probe addresses. The reason is a
+property of this core, not of the accelerator: `WithNHugeCores` builds the L1D
+with **`nMSHRs = 0`**, so cold loads and stores serialize at full L2/DRAM latency
+instead of overlapping. Any CPU-side framebuffer readback path - a driver
+verifying a render, a readback benchmark, a GL `glReadPixels` - will be dominated
+by that, not by the GPU.
+
+**The confound that had to be excluded first.** An earlier run reported 1012 on
+the same shape, but its counters read `req682 a682 d682 px682` *after both
+draws* - a total, not a per-draw count - which is consistent with the second draw
+having written nothing. A sentinel that survives because nobody rewrote it is not
+evidence of staleness. The test now snapshots `G_CNT_REQ` before variant A and
+refuses to report a verdict (returning `1090+state`) if the counter did not
+advance. The passing run satisfied that check, so the GPU demonstrably rewrote
+those pixels while the CPU continued to see its own stale lines.
+
+## What this means for the architecture
+
+1. **`memory-model.md`'s "non-coherent, software must do cache maintenance" is now
+   a measurement, not an assumption.** A `fence` orders accesses; it does not
+   evict dirty lines, and there is no hardware snoop of the CPU's L1 from the
+   device path.
+2. **The driver gains a hard obligation.** Before any CPU read of accelerator-
+   written memory, lines must be invalidated or the buffer must be mapped
+   uncached. For a framebuffer that means either uncached reads (slow, but the
+   only correct default) or a coherent port. This belongs in
+   `linux-driver-prototype.md` before UIO code is written, because a driver that
+   polls the framebuffer for completion will silently read stale data.
+3. **It strengthens the case for the unified-core direction, and defines what
+   "unified" must mean.** Attaching an accelerator to an uncached bus window is
+   not the same as sharing a cache-coherent address space. Any RVV core chosen as
+   the host should be evaluated on whether its cache hierarchy can be extended to
+   accelerator masters - otherwise every shared buffer pays a maintenance cost at
+   exactly the point the design claims to eliminate copies.
+4. **The earlier worry was misplaced.** Neither the draw (682 pixel writes in
+   ~5k cycles) nor the bridge dominated the runtime; the CPU's own cold accesses
+   did. The accelerator's single-outstanding write path is adequate for the
+   block-level frame budget measured in cocotb.
+
+## Reproduce
+
+```bash
+make gfx-run                                   # exit 1012
+# per-phase cost:
+riscv64-none-elf-gcc -O2 -w -DSTAGE=3 ... graphics_shared_fb_test.c
+```
