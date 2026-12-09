@@ -19,6 +19,16 @@ Status: scaffold files prepared (not full SoC-signoff). It reuses the real `deco
 - GEMM: `0x34 WEIGHT_ADDR`, `0x38/3C ACT_LO/HI`, `0x40 SCALE_Q8`, `0x44 CMD(bit0=valid,1=clear,2=add)`, `0x48 ACC_OUT`, `0x4C OUT_VALID`
 - KV pager: `0x50 PT_IDX`, `0x54 PT_PHYS`, `0x58 PT_WE`, `0x5C {token,head}`, `0x60 {valid,kv_int8,is_v}`, `0x64 K_BASE`, `0x68 V_BASE`, `0x6C ADDR`, `0x70 BYTES`
 - ATTN: `0x74 START`, `0x78 CTX_LEN`, `0x7C SCALE`, `0x80 {k_i,q_i}`, `0x84 {in_valid,last_tok,last_dim}`, `0x88 SCORE`, `0x8C {done,score_valid}`
+- Client v2: `0x90 DEPTH` (RW, outstanding Gets), `0x94 LATENCY` (RW, injected response cycles), `0x98` RO `{[23:16] lat, [15:8] depth, [7:0] in flight}`, `0x9C/0xA0/0xA4` RO counters for A-fires / D-fires / deliveries
+
+**v2 status:** the tuning registers and counters work, and depth=1 is functionally
+correct (`decode_kv_mmio_test` passes; 1024-beat DMA measures 7.01 cyc/beat vs
+6.02 on the v1 client - the added per-ID assembly costs about a cycle). The
+**depth>1 path is broken**: a 16-beat transfer at depth=8 issues all 16 requests
+and receives all 32 TL beats, but `deliver` never hands anything to the DMA
+(`bytes_moved=0`). Localized to the per-ID assembly / in-order delivery, not the
+registers or the issue path. The block-level sweep in
+`docs/submission-perf-baseline.md` stands on its own regardless.
 
 ## Install into Chipyard (1.15.0 checkout)
 
@@ -48,6 +58,51 @@ nix shell nixpkgs#pkgsCross.riscv64-embedded.buildPackages.gcc --command   make 
 # or target Chipyard's toolchain name
 make compile RISCV_PREFIX=riscv64-unknown-elf CHIPYARD_TESTS=../../chipyard/tests
 ```
+
+## Build environment (this machine)
+
+`make CONFIG=chipyard.DecodeKvRocketConfig` alone fails here. Three separate
+causes, all worth knowing before you spend 20 minutes on a build:
+
+1. **Java 21 breaks the toolchain.** sbt 1.8.2 / Scala 2.12.17 dies during
+   project loading with `bad constant pool index: 0` and then
+   `NoClassDefFoundError: sbt.internal.parser.SbtParser$`. Use JDK 17.
+2. **Missing elaboration/build tools.** Chisel needs `dtc` for the device tree
+   (`Failed to run dtc; is it in your path?`), the flow needs `firtool` from
+   `circt` (`Error: firtool not found in PATH`), and Verilator must be on PATH.
+
+Working invocation, from `chipyard/sims/verilator` (note the **pinned circt**):
+
+```bash
+nix shell github:NixOS/nixpkgs/nixos-24.05#circt nixpkgs#jdk17 \
+        nixpkgs#verilator nixpkgs#dtc nixpkgs#gnumake nixpkgs#python3 \
+        nixpkgs#gnused nixpkgs#util-linux \
+  --command make CONFIG=chipyard.DecodeKvRocketConfig
+```
+
+3. **firtool must be ~1.75, not current.** Chisel 6.x emits printf-encoded
+   verification operations. Current nixpkgs `circt` (firtool 1.138) rejects them
+   outright and the build dies in `common.mk:228`:
+
+   ```
+   generators/rocket-chip/src/main/scala/tilelink/Xbar.scala:74:9: error:
+     module contains 21 printf-encoded verification operation(s), which are no longer supported.
+   ```
+
+   firtool 1.75 (nixos-24.05) accepts the same design with warnings only. Verified
+   directly against the generated `.fir` rather than by guessing versions:
+
+   ```bash
+   $F175 --format=fir <config>.fir -o /dev/null   # warning: deprecated
+   $F138 --format=fir <config>.fir -o /dev/null   # error: no longer supported
+   ```
+
+   `variables.mk` sets `FIRTOOL_BIN ?= firtool`, so PATH ordering selects it;
+   there is no `nixpkgs#firtool` attribute - the binary comes from `circt`.
+
+Elaboration also prints `Harness binder clock is 100.0` while `SimDRAM` gets
+`CLOCK_HZ(500000000)` - the two-clock split that the SimUART `div=4344` value
+depends on (see the output-channel section).
 
 ## Build + run (Chipyard Verilator)
 

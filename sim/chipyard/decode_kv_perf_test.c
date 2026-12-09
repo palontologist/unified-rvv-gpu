@@ -48,6 +48,9 @@
 #define REG_DMA_BYTES     0x28
 #define REG_DMA_TOTAL_CYC 0x2C
 #define REG_DMA_STALL_CYC 0x30
+#define REG_DMA_DEPTH     0x90  /* RW: outstanding Gets allowed (1..32) */
+#define REG_DMA_LAT       0x94  /* RW: injected response latency, cycles */
+#define REG_DMA_CLIENT    0x98  /* RO: [23:16] latency, [15:8] depth, [7:0] in flight */
 
 #define STATUS_DESC_READY (1u << 0)
 #define STATUS_DMA_BUSY   (1u << 1)
@@ -80,6 +83,20 @@ __attribute__((unused)) static const uint32_t sizes[NSIZES] = { 1, 4, 16, 64, 25
 #define CASE_T0_WRPAIR   102
 #define CASE_T0_PROGRAM  103
 #define CASE_T0_EMPTYRT  104
+
+/* Tuning cases (require -DDEPTH= and -DLAT=). */
+#define CASE_TUNE        200   /* measure a 1024-beat job at this depth/latency */
+#define CASE_INTEGRITY   201   /* verify multi-outstanding assembly is correct  */
+
+#ifndef DEPTH
+#define DEPTH 1
+#endif
+#ifndef LAT
+#define LAT 0
+#endif
+
+#define TAG_CLIENT       60
+#define TAG_INTEG_OK     61
 
 #define MAXVAL 0x00FFFFFFu
 
@@ -330,6 +347,78 @@ static t0_t measure_t0(void) {
 }
 
 #ifdef CASE
+/* ---- tuning / integrity (DEPTH and LAT are compile-time so one binary
+ * reports one point; the registers themselves are runtime-settable) ---- */
+#define REG_GEMM_WADDR  0x34
+#define REG_GEMM_ACT_LO 0x38
+#define REG_GEMM_ACT_HI 0x3C
+#define REG_GEMM_SCALE  0x40
+#define REG_GEMM_CMD    0x44
+#define REG_GEMM_ACC    0x48
+
+static void tune_apply(void) {
+    wr(REG_DMA_DEPTH, DEPTH);
+    wr(REG_DMA_LAT, LAT);
+}
+
+/* Client status: [19:12] latency, [11:6] depth, [5:0] in flight. */
+static uint32_t client_readback(void) { return rd(REG_DMA_CLIENT); }
+
+/* Build a word whose 8 INT4 nibbles sum to s (s in 1..56). All nibbles stay
+ * <= 7 so they remain positive under the GEMM's signed decode. */
+static uint32_t nibble_enc(int s) {
+    uint32_t v = 0;
+    int rem = s;
+    for (int j = 0; j < 8; j++) {
+        int n = rem > 7 ? 7 : rem;
+        rem -= n;
+        v |= (uint32_t)n << (4 * j);
+    }
+    return v;
+}
+
+/* GEMM clears its accumulator with the scratchpad word at waddr; with
+ * activations all 1 and scale 256 the result is that word's nibble sum. */
+static int32_t spad_probe(uint32_t waddr) {
+    wr(REG_GEMM_ACT_LO, 0x01010101u);
+    wr(REG_GEMM_ACT_HI, 0x01010101u);
+    wr(REG_GEMM_SCALE, 256);
+    wr(REG_GEMM_WADDR, waddr);
+    wr(REG_GEMM_CMD, 0b011);
+    return (int32_t)rd(REG_GEMM_ACC);
+}
+
+/* A depth>1 client that mis-assembles or reorders beats is the main risk of the
+ * change, so give every scratchpad word a *distinct* nibble sum and spot-check
+ * positions. A permutation moves the sums to the wrong indices and is caught. */
+static int integrity_check(uint32_t *first_bad) {
+    const int beats = 32;
+    for (int i = 0; i < beats * 4; i++) src[i] = 0;
+    for (int k = 0; k < beats; k++) src[4 * k] = nibble_enc(k + 1);
+    __asm__ volatile("fence" ::: "memory");
+
+    uint32_t before = rd(REG_DMA_BYTES);
+    dma_program(beats, 0);
+    if (dma_wait(before, beats * 16u, beats) < 0) return -2;
+
+    static const uint32_t idx[4] = { 0, 7, 15, 31 };
+    for (int i = 0; i < 4; i++) {
+        if (spad_probe(idx[i]) != (int32_t)(idx[i] + 1)) {
+            *first_bad = idx[i];
+            return -3;
+        }
+    }
+    /* Sum over all 32 words = 1+2+...+32, catches losses elsewhere. */
+    int32_t total = spad_probe(0);
+    for (uint32_t k = 1; k < 32; k++) {
+        wr(REG_GEMM_WADDR, k);
+        wr(REG_GEMM_CMD, 0b101);
+        total = (int32_t)rd(REG_GEMM_ACC);
+    }
+    if (total != 528) { *first_bad = 999; return -4; }
+    return 0;
+}
+
 static uint32_t pack(uint32_t tag, uint64_t value) {
     if (value > MAXVAL) value = MAXVAL;   /* clamped: flag it in the doc */
     return (tag << 24) | (uint32_t)value;
@@ -360,6 +449,32 @@ int main(void) {
     /* ---- single-metric run: report through the htif exit code ---- */
     {
         uint32_t tag, val;
+        if (CASE == CASE_TUNE) {
+            /* Depth/latency are runtime registers; verify they landed, then prove
+             * the assembly is still correct before trusting any timing number. */
+            tune_apply();
+            uint32_t st = client_readback();
+            if ((((st >> 8) & 0xFFu) != (uint32_t)DEPTH) ||
+                (((st >> 16) & 0xFFu) != (uint32_t)LAT)) return 930;
+            if (FIELD == 3) return (int)pack(TAG_CLIENT, st);
+            uint32_t bad = 0;
+            if (integrity_check(&bad) < 0) return 931 + (int)bad;
+            job_t j = measure_job(1024, 3);
+            if (j.ok < 0) return 920 - j.ok;
+            switch (FIELD) {
+            case 0:  tag = 71; val = j.cpu;   break;
+            case 2:  tag = 72; val = j.stall; break;
+            default: tag = 70; val = j.accel; break;
+            }
+            return (int)pack(tag, val);
+        }
+        if (CASE == CASE_INTEGRITY) {
+            tune_apply();
+            uint32_t bad = 0;
+            int rc = integrity_check(&bad);
+            if (rc < 0) return 931 + (int)bad;
+            return (int)pack(TAG_INTEG_OK, 1);
+        }
         if (CASE >= 100) {
             t0_t t = measure_t0();
             if (t.ok < 0) return 910 - t.ok;

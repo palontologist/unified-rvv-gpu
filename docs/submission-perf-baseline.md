@@ -211,6 +211,52 @@ Practical guidance:
   serial path (`serial_tl_0` is present in this harness), which is byte-level and
   runs at bus speed rather than 115200 baud.
 
+## What depth and latency actually do (RTL-level sweep)
+
+Measured with `tb_bw.cpp` against `decode_kv_top` in Verilator, with
+`DMA_MAX_OUTSTANDING` exposed as an elaboration parameter (scratch copy of the
+RTL, default 32 unchanged) and a configurable response pipeline. 2048 beats per
+point. This isolates the DMA from the SoC wrapper, which is the point: the
+engine was never the limitation.
+
+cyc per 16-byte beat (rows = outstanding depth, cols = response latency in cycles):
+
+| depth | lat=6 | lat=20 | lat=40 | lat=75 | lat=150 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 7.000 | 21.000 | 41.000 | 76.000 | 151.000 |
+| 2 | 3.500 | 10.500 | 20.500 | 38.000 | 75.500 |
+| 4 | 1.751 | 5.251 | 10.251 | 19.001 | 37.751 |
+| 8 | 1.003 | 2.628 | 5.128 | 9.503 | 18.878 |
+| 16 | 1.003 | 1.320 | 2.570 | 4.757 | 9.445 |
+| 32 | 1.003 | 1.010 | 1.296 | 2.390 | 4.734 |
+
+Bytes per cycle at depth 32: 15.95 / 15.85 / 12.34 / 6.69 / 3.38.
+
+**The model fits the data tightly.** `cyc/beat ~= latency / depth`, saturating at
+1.0: depth 32 at lat 150 gives 4.734 against a predicted 4.69; depth 1 gives
+exactly `lat + 1` at every latency. Observed peak in-flight equals
+`min(depth, latency)`, so at lat=6 no depth beyond 8 helps.
+
+Three conclusions follow, and they change the priority order:
+
+1. **The SoC's 6.02 cyc/beat implies a ~5-cycle response latency**, consistent
+   with depth=1 in this table. The engine supports 32; the wrapper allowed 1.
+   Confirmed independently of the SoC build.
+2. **Depth is worth ~6x here, and it is bounded at 16 B/cycle.** At lat=6,
+   depth >= 8 already reaches 15.95 B/cycle - 99.7% of what a single 128-bit
+   response port can carry. No queue depth can exceed that.
+3. **Width is the actual architectural requirement.** At the real 500 MHz and a
+   realistic ~75-cycle LPDDR latency, depth 32 delivers 6.69 B/cycle = 3.35 GB/s.
+   The SKU B target of 102 GB/s needs 204 B/cycle: **~30x past this point, and
+   ~13x past the hard port cap.** Reaching it means multiple channels or a much
+   wider memory port, not a deeper queue. `gpu.sv` already parameterizes
+   `DATA_MEM_NUM_CHANNELS=4`; the decode path uses none of that.
+
+Caveat that keeps this honest: this is still a synthetic pipeline, not LPDDR. It
+answers "how does throughput scale with depth and latency", not "what does the
+board do". The numbers to replace are latency (measure on FPGA) and width (an
+RTL decision).
+
 ## Next steps
 
 1. Make the SoC DMA path bandwidth-representative, then re-measure: multiple
