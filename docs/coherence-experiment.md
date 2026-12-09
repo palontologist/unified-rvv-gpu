@@ -76,6 +76,31 @@ uses `nMSHRs = 0`, so the L1D has no miss-status holding registers and CPU-side
 loads serialize aggressively. That is worth remembering next to the
 bandwidth-delay-product table in `submission-perf-baseline.md`.
 
+## Cost of the serialized bridge (measured, not estimated)
+
+The bridge works - variant B and the version read succeed - but it is slow in a
+way that matters for driver design, not just for this test.
+
+Observed: with poll budgets already cut to 40 (completion) and 200 (draw), the
+full two-variant run needs roughly 8M cycles, which at this simulator's ~48 us of
+simulated time per wall second is about 30 minutes of wall clock. The cost is not
+the loops; it is that **one accelerator register access is about 4 wrapper MMIO
+transactions plus up to 40 status polls**, and the test performs on the order of
+a thousand of them.
+
+Consequences worth writing down:
+
+- A driver must not tunnel control through a register-serialized bridge. Real
+  integration should put the block's AXI4-Lite slave natively on the bus (Chipyard
+  `AXI4ToTL`, or a TL-native register map like `decode_kv` already uses, whose
+  measured per-job overhead was ~57-78 cycles against this bridge's thousands).
+- The ~13k-cycles-per-transaction figure makes any "many small MMIO draws" plan
+  (per-triangle submission) untenable, and is a stronger argument for command
+  buffers than the data-plane numbers were.
+- Test design must assume MMIO is expensive: bound polls tightly, fail fast, and
+  encode results in the exit code rather than UART (a 40-character UART line costs
+  ~1.7M cycles to drain at 115200 baud).
+
 ## Results
 
 Pending.

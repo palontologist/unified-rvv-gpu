@@ -139,6 +139,13 @@ traverse L2 like CPU misses - which is the point of the integration, see
 The `IRQ` register exposes the pin level so interrupt delivery can at least be
 observed; nothing yet routes it to the PLIC.
 
+**Performance warning for driver design:** one accelerator register access through
+this bridge is about four wrapper MMIO transactions plus status polling, measured
+in the thousands of cycles. It exists because the block is a blackbox; it is not a
+pattern to build drivers on. Native TL (as `decode_kv` uses, ~57-78 cycles per job)
+or a real AXI4 peripheral adapter is two orders of magnitude cheaper. See
+`docs/coherence-experiment.md`.
+
 ## Compatibility notes
 
 - v0.1 is intentionally simple (single triangle/flat color). Future versions can add command buffers, texture descriptors, vector kernels, and DMA queues.

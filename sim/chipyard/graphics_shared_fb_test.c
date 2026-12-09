@@ -48,6 +48,8 @@
 #define I_VERSION   0x04
 #define I_CTRL      0x10
 #define I_STATUS    0x14
+#define I_IRQ_EN    0x18
+#define I_IRQ_ST    0x1C
 #define I_FB_BASE   0x20
 #define I_FB_STRIDE 0x24
 #define I_FB_CFG    0x28
@@ -85,10 +87,10 @@ static inline uint32_t rd(uint32_t off) { return reg_read32(GFX + off); }
 static inline void wr(uint32_t off, uint32_t v) { reg_write32(GFX + off, v); }
 
 static int wait_bit(uint32_t bit) {
-    /* A bridge transaction completes in well under 100 cycles; a large budget
-     * here turns one stuck transaction into hundreds of thousands of wasted
-     * cycles, which is what made the first runs time out without reporting. */
-    for (volatile int i = 0; i < 2000; i++)
+    /* Deliberately tiny. A completed bridge transaction shows up within a few
+     * polls; a large budget turns every failure into millions of wasted cycles,
+     * and at ~48 us of sim per wall second that costs tens of minutes per run. */
+    for (volatile int i = 0; i < 40; i++)
         if (rd(G_STATUS) & bit) return 0;
     return -1;
 }
@@ -108,19 +110,6 @@ static int axil_r(uint32_t addr, uint32_t *out) {
     if (rd(G_STATUS) & ST_RD_ERR) return -2;
     *out = rd(G_RDATA);
     return 0;
-}
-
-static uint32_t crc32(const volatile uint32_t *p, unsigned words) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (unsigned i = 0; i < words; i++) {
-        uint32_t v = p[i];
-        for (int b = 0; b < 4; b++) {
-            crc ^= (v >> (8 * b)) & 0xFF;
-            for (int k = 0; k < 8; k++)
-                crc = (crc >> 1) ^ (0xEDB88320u & (-(int32_t)(crc & 1)));
-        }
-    }
-    return ~crc;
 }
 
 #define SCREEN   64
@@ -155,29 +144,54 @@ static int draw(void) {
     if (axil_w(0x3C, FP(10))) return 9;
     if (axil_w(0x40, FP(10))) return 10;
     if (axil_w(0x44, FP(30))) return 11;
+    /* Arm the completion interrupt before starting: the wrapper mirrors the pin,
+     * so the wait loop below costs one MMIO read per poll instead of a bridge
+     * transaction. W1C first so a latch from a previous draw can't read as done. */
+    if (axil_w(I_IRQ_ST, 1u)) return 18;
+    if (axil_w(I_IRQ_EN, 1u)) return 19;
     if (axil_w(I_CTRL, I_START)) return 12;
 
-    /* Each iteration is a full bridge transaction (several MMIO accesses), so a
-     * large budget costs millions of cycles and the run times out before it can
-     * report. 300 attempts is far more than the ~2k cycles this draw needs. */
-    for (volatile int i = 0; i < 300; i++) {
-        uint32_t st;
-        if (axil_r(I_STATUS, &st)) return 13;
-        if (st & I_ERR) return 14;
-        if (st & I_DONE) return 0;
+    /* Wait on the accelerator's irq pin as mirrored by the wrapper register: one
+     * cheap MMIO read per poll. Polling I_STATUS instead meant a full bridge
+     * transaction (several MMIO accesses plus its own wait loop) every iteration,
+     * which is what made this test cost tens of millions of cycles. */
+    unsigned saw_irq = 0;
+    for (volatile int i = 0; i < 2000; i++) {
+        if (rd(G_IRQ) & 1u) { saw_irq = 1; break; }
     }
-    return 15;
+    if (!saw_irq) return 16;          /* completion never signalled */
+
+    uint32_t st;
+    if (axil_r(I_STATUS, &st)) return 13;
+    if (st & I_ERR) return 14;
+    if (!(st & I_DONE)) return 15;
+
+    /* clear the latched IRQ so the next draw can signal again */
+    if (axil_w(I_IRQ_ST, 1u)) return 17;
+    return 0;
 }
 
-static unsigned count_color(void) {
-    unsigned n = 0;
-    for (unsigned i = 0; i < WORDS; i++) if (FB[i] == COLOR) n++;
-    return n;
+/* Single pass, integer only. The previous version scanned twice and ran a
+ * bit-by-bit CRC32 over 16 KiB (~2.6M cycles) plus a ~1.7M-cycle UART drain for
+ * the summary - so a *successful* run timed out and looked identical to a hang. */
+static void scan(unsigned *ncolor, unsigned *nsent, uint32_t *mix) {
+    unsigned c = 0, s = 0;
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0; i < WORDS; i++) {
+        uint32_t v = FB[i];
+        if (mix) h = (h ^ v) * 16777619u;
+        if (v == COLOR) c++;
+        else if (v == SENTINEL) s++;
+    }
+    *ncolor = c;
+    *nsent = s;
+    *mix = h;
 }
-static unsigned count_sentinel(void) {
-    unsigned n = 0;
-    for (unsigned i = 0; i < WORDS; i++) if (FB[i] == SENTINEL) n++;
-    return n;
+
+static int state_of(unsigned ncol, unsigned nsent) {
+    if (ncol == 0 && nsent == WORDS) return 2;   /* nothing visible */
+    if (ncol == 0) return 3;                     /* neither colour nor sentinel */
+    return 1;                                    /* pixels visible */
 }
 
 int main(void) {
@@ -206,29 +220,44 @@ int main(void) {
         }
         return 200 + rb;
     }
-    unsigned bcol = count_color();
-    uint32_t bcrc = crc32(FB, WORDS);
+    unsigned bcol, bsen; uint32_t bmix = 0;
+#ifdef VERBOSE
+    scan(&bcol, &bsen, &bmix);
+#else
+    scan(&bcol, &bsen, (uint32_t *)0);
+#endif
+    int bstate = state_of(bcol, bsen);
 
     /* --- Variant A: CPU dirties L1 with a sentinel, GPU renders, CPU re-reads. --- */
     for (unsigned i = 0; i < WORDS; i++) FB[i] = SENTINEL;
     __asm__ volatile("fence" ::: "memory");
     int ra = draw();
-    unsigned asent = count_sentinel();
-    unsigned acol = count_color();
-    uint32_t acrc = crc32(FB, WORDS);
+    if (ra) return 400 + ra;                 /* second draw failed at bridge step */
 
+    unsigned acol, asen; uint32_t amix = 0;
+#ifdef VERBOSE
+    scan(&acol, &asen, &amix);
+#else
+    scan(&acol, &asen, (uint32_t *)0);
+#endif
+    int astate = state_of(acol, asen);
+
+#ifdef VERBOSE
     uint32_t pix = rd(G_PIX);
-    dump_pixstate();          // bridge counters, so the run is self-describing
-    puts_("B"); putu_(rb); puts_(" "); putu_(bcol); puts_(" A"); putu_(ra);
-    puts_(" "); putu_(asent); puts_(" "); putu_(acol); puts_(" P"); putu_(pix);
-    puts_(" C"); puthex_(bcrc); puts_(" "); puthex_(acrc);
+    dump_pixstate();
+    puts_("B"); putu_(bcol); puts_(" "); putu_(bsen);
+    puts_(" A"); putu_(acol); puts_(" "); putu_(asen);
+    puts_(" P"); putu_(pix);
+    puts_(" H"); puthex_(bmix); puts_(" "); puthex_(amix);
     puts_("\n");
-
-    /* B must show pixels; A showing the sentinel surviving = stale CPU view. */
-    int bmatch = (rb == 0 && bcol > 0) ? 1 : 0;
-    int amatch = (ra == 0 && acol > 0) ? 1 : 0;   /* 1 => CPU saw fresh data */
-
-    /* 115200 baud: hold the sim until the printed frames have shifted out. */
     for (volatile int i = 0; i < (int)(tx * 43450u + 20000u); i++) ;
-    return 100 + bmatch * 10 + amatch;
+#endif
+
+    /* exit = 1000 + 10*bstate + astate
+     *   state 1 = pixels visible to the CPU
+     *   state 2 = the whole region reads back as the sentinel / nothing drawn
+     *   state 3 = neither (unexpected content)
+     * So 1011 means both variants saw fresh pixels, and 1012 means variant A
+     * returned its own stale L1 lines - measured non-coherence. */
+    return 1000 + bstate * 10 + astate;
 }
