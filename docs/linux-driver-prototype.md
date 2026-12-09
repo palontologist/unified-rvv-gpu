@@ -93,3 +93,31 @@ interface against the Renode/Verilator models before any board exists.
 - dma-buf vs CMA vs udmabuf for shared buffers.
 - Coherency policy at the driver boundary (see `memory-model.md`).
 - Whether the accelerator gets its own IOMMU domain.
+
+## 7. Shared buffers without hardware coherence (measured obligation)
+
+Measured on `GraphicsRocketConfig` (`docs/coherence-experiment.md`): accelerator
+writes reach L2/DRAM, but a CPU L1 holding dirty lines does not see them after a
+`fence`. A fence orders accesses; it does not evict or invalidate. Until a
+coherent accelerator port exists, the driver must do the work:
+
+- **Allocate** shared buffers as reserved contiguous memory (CMA, a dma-buf
+  heap, or a reserved-memory node), never ordinary cached malloc.
+- **Map** them non-cacheable for userspace (PMA/uncached window, or
+  `ioremap_wc` for framebuffers), or use `dma_alloc_noncoherent` plus
+  `dma_sync_sg_for_cpu/device` around every ownership transfer.
+- **Never spin on a completion flag in shared memory.** Completion comes from
+  MMIO status registers or the UIO interrupt, because the CPU may keep a stale
+  cached copy forever.
+- **Enforce ownership explicitly**: CPU owns the buffer until it hands off
+  (after a clean), accelerator owns it while working, CPU invalidates before
+  reading results.
+- **Invalidation is mandatory, not optional**: dirty CPU lines are written back
+  when evicted and can silently overwrite accelerator output. This is worse
+  than a stale read and is why "map it cached and fence" is not a valid design.
+- **One-directional sharing** is the simplest correct protocol today:
+  CPU -> accelerator data buffers, results back through MMIO/mailbox/status
+  words rather than CPU reads of accelerator-written DRAM.
+
+Kernel vocabulary for the implementation: `DMA_ATTR_NON_CONSISTENT`,
+`dma_alloc_attrs`, `dma_sync_*`, `ioremap_wc`, and `dma-buf` heaps.

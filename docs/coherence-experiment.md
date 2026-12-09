@@ -160,3 +160,20 @@ make gfx-run                                   # exit 1012
 # per-phase cost:
 riscv64-none-elf-gcc -O2 -w -DSTAGE=3 ... graphics_shared_fb_test.c
 ```
+
+## Broadcast-manager experiment (inconclusive)
+
+`GraphicsBroadcastRocketConfig` replaces the L2 with TileLink's broadcast
+coherence manager (`WithBroadcastManager`), testing whether the stale read is a
+SiFive-L2 artifact: TileLink 1.9.3 requires an outer cache to probe inner
+copies before acknowledging a device Put.
+
+Result: the simulator builds and boots, but this test made no progress in 950 s
+of wall time (only the UART banner; same test finishes in minutes against the
+normal L2). So the broadcast hub is not a free coherence fix here - it either
+deadlocks with the accelerator's TL client or is drastically slower.
+
+Practical consequence: the uncached shared region + ownership protocol in
+`linux-driver-prototype.md` section 7 remains the shipping design. Hardware
+coherence stays a host-selection criterion (Ara/CVA6 already provide
+invalidation ports; Rocket would need Zicbom or a maintenance device).
