@@ -1,0 +1,75 @@
+# Capability matrix (v0.1)
+
+Phase 0 deliverable: what the unified CPU/GPU design *claims*, what actually
+exists, and the evidence for each entry. Nothing here is silicon-measured.
+
+Status legend: **Spec** (documented only) - **RTL** (implemented in
+`examples/rtl`) - **Verified** (simulation: Chipyard/Verilator, block
+harness, Renode) - **Macro** (ASIC proof macro, not signoff).
+
+## Compute / vector
+
+| Capability | v0.1 target | Status | Evidence |
+| --- | --- | --- | --- |
+| RVV 1.0 baseline | VLEN 128..4096, SEW 8/16/32, LMUL 1..8 | Spec | `docs/unified-cpu-gpu-rvv.md` |
+| Simple-V dynamic vectorization | optional | Spec | same |
+| Unified register file (scalar + vector) | 32 vector regs | Spec | - |
+| Vector ALU | element-wise int ops | RTL | `examples/rtl/vec_alu.sv`, `vreg.sv` |
+| INT8 dot-product MACs | 8 lanes/tile | Verified | `gemm_tile_int4.sv`, GEMM acc checks in `sim/` |
+| INT4 weights | 8 per 32-bit word | Verified | same |
+| Q8 scale | `(dot * scale) >> 8` | Verified | same |
+| FP16 KV elements | 2 B/elem | Verified | KV sweep (`HEAD_DIM * 2` bytes) |
+| Attention dot | signed 16-bit Q/K, 32-bit acc | Verified | `attention_decode.sv`, ATTN checks |
+
+## Graphics
+
+| Capability | v0.1 target | Status | Evidence |
+| --- | --- | --- | --- |
+| Triangle rasterizer | 16.16 fixed point | RTL | `rasterizer.sv` (Renode ABI model PASS) |
+| Texture unit | nearest/bilinear | RTL | `texture_unit.sv` |
+| Framebuffer IF | RGBA8888, stride | RTL | `framebuffer_if.sv` |
+| HDMI scanout | 640x480@60 RGB888 | RTL (FPGA top) | `fpga/top_artix7.sv`, XDC pins |
+| Programmable shaders | RVV vector path | Spec | - |
+
+## Memory / bandwidth
+
+| Capability | v0.1 target | Status | Evidence |
+| --- | --- | --- | --- |
+| DMA engine | linear/strided, 128-bit beats | Verified | `dma_engine.sv`; 100-beat stress, max in-flight 32 |
+| Double-buffered SPAD | 2 x 4096 x 128-bit | RTL | `scratchpad.sv`, `desc_buf_sel` |
+| Paged KV address generator | 16 tokens/page, 256 entries | Verified | `kv_pager.sv`, KV sweep |
+| Unified DRAM (CPU + DMA) | single address space | Verified (sim) | `sim/chipyard`, `sim/renode` |
+| LPDDR5/5X bandwidth profiles | SKU A/B/C = 68/102/136 GB/s | Spec (modeled) | `docs/edge-llm-decode-spec.md`, `bandwidth-playbook.md` |
+| Coherent accelerator port | hardware coherence | Not implemented | see `memory-model.md` |
+
+## Control plane / software
+
+| Capability | v0.1 target | Status | Evidence |
+| --- | --- | --- | --- |
+| MMIO ABI | versioned 32-bit register block | Verified | `accelerator-mmio-abi.md`; Renode model PASS |
+| IRQ | one completion/error line | Spec (polling only) | - |
+| Bare-metal tests | MMIO + DMA + GEMM + KV + ATTN | Verified | `sim/chipyard`, `sim/verilator`, `sim/renode` |
+| Linux UIO driver | see `linux-driver-prototype.md` | Planned | - |
+| Runtime scaffold | Device/Buffer/Kernel | RTL-independent | `tinygpu/` |
+| ASIC flow | Sky130 proof macro | Macro | `docs/openlane-macro-results.md`: clean 30 ns, borderline 25 ns, fail 20 ns |
+
+## Decode workload reference (model estimates, not measured)
+
+From `docs/edge-llm-decode-spec.md` / repo README: 1.5B-7B INT4, 2k/8k ctx,
+KV INT8 option; 7B INT4 @ 2k on SKU B ~= 23.8 tok/s (42 ms/token) with a 9.3%
+roofline gap. Treat these as models until measured on the FPGA board.
+
+## Profile presets
+
+| Profile | VLEN | Dtypes | Memory | Use |
+| --- | --- | --- | --- | --- |
+| Edge-A | 128 | INT4/INT8/FP16 | LPDDR5 68 GB/s | decode, small graphics |
+| Edge-B | 256 | + FP32 | LPDDR5X 102 GB/s | default dev board |
+| Mobile-C | 512+ | + FP32 | LPDDR5X 136 GB/s | later platform |
+
+## Known gaps
+
+- No unified RVV core RTL yet (the central gap).
+- No coherent accelerator port; buffers rely on software maintenance.
+- IRQ path is not implemented in the verified test flow (polling only).
+- ASIC work is a macro proof, not a packaged chip.

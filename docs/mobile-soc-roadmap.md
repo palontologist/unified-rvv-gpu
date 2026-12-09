@@ -22,10 +22,10 @@ A mobile-capable unified architecture:
 ## Phase 0 — Define the contract (now)
 
 **Deliverables**
-- [ ] `docs/accelerator-mmio-abi.md`: MMIO register map, command descriptors, IRQ/reset, DMA rules.
-- [ ] `docs/memory-model.md`: unified vs device-local memory, cache/coherency expectations, pixel/buffer formats.
-- [ ] `docs/linux-driver-prototype.md`: UIO/DRM-KMS stub plan, userspace API, kernel module boundary.
-- [ ] Capability matrix: `VLEN`, supported dtypes (INT8/INT4/FP16/FP32), graphics ops, memory bandwidth targets.
+- [x] `docs/accelerator-mmio-abi.md`: MMIO register map, command descriptors, IRQ/reset, DMA rules.
+- [x] `docs/memory-model.md`: unified vs device-local memory, cache/coherency expectations, pixel/buffer formats.
+- [x] `docs/linux-driver-prototype.md`: UIO/DRM-KMS stub plan, userspace API, kernel module boundary.
+- [x] Capability matrix: `docs/capability-matrix.md` (`VLEN`, supported dtypes (INT8/INT4/FP16/FP32), graphics ops, memory bandwidth targets).
 
 **Reuse from existing repos**
 - `tiny-gpu`: RTL blocks for rasterizer/texture/framebuffer/ROB/L1/vector ALU as reference/prototype IP.
@@ -42,13 +42,13 @@ A mobile-capable unified architecture:
 4. Same buffer is readable by CPU without explicit device copy (or with explicit copy only as fallback).
 
 **Hardware tasks**
-- [ ] Wrap `rasterizer.sv`, `texture_unit.sv`, `framebuffer_if.sv` behind a standard bus (AXI-Lite control + AXI/TileLink memory).
-- [ ] Add MMIO control/status/IRQ registers.
+- [ ] Wrap `rasterizer.sv`, `texture_unit.sv`, `framebuffer_if.sv` behind a standard bus (AXI-Lite control + AXI/TileLink memory). *(TileLink MMIO peripheral exists for decode_kv and is verified; AXI-Lite graphics wrapper not done.)*
+- [x] Add MMIO control/status/IRQ registers. *(decode_kv control/status verified; IRQ line not implemented - polling only.)*
 - [ ] Add framebuffer DMA/master or shared-memory port.
-- [ ] Integrate display controller + DDR memory controller.
+- [ ] Integrate display controller + DDR memory controller. *(HDMI parallel-RGB scanout RTL exists in the Artix-7 top; no DDR controller yet.)*
 
 **Software tasks**
-- [ ] Bare-metal test: write MMIO, launch draw, poll IRQ/done.
+- [x] Bare-metal test: write MMIO, launch draw, poll IRQ/done. *(decode_kv: MMIO + DMA + GEMM + KV + ATTN verified on Chipyard/Verilator, block harness and Renode; graphics ABI verified in Renode.)*
 - [ ] Linux UIO prototype: userspace submits command buffers.
 - [ ] Benchmark: software render vs accelerator render.
 
