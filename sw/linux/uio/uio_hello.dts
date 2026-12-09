@@ -1,0 +1,32 @@
+/* Device tree overlay for the UIO graphics accelerator.
+ *
+ * Uses the generic UIO platform driver (no custom kernel module):
+ *   CONFIG_UIO=y
+ *   CONFIG_UIO_PDRV_GENIRQ=y
+ *   uio_pdrv_genirq.of_id=generic-uio     (kernel cmdline)
+ *
+ * The reserved-memory node carves out a physically contiguous framebuffer
+ * that userspace maps uncached (the accelerator is a non-coherent master,
+ * see docs/memory-model.md).
+ */
+/ {
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        gfx_fb: framebuffer@90000000 {
+            reg = <0x0 0x90000000 0x0 0x01000000>; /* 16 MiB */
+            no-map;
+        };
+    };
+
+    soc {
+        gfx_uio: graphics@8000 {
+            compatible = "generic-uio";
+            reg = <0x8000 0x1000>;
+            interrupt-parent = <&plic>;
+            interrupts = <2>; /* graphics source in the PLIC */
+        };
+    };
+};

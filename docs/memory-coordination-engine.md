@@ -167,3 +167,52 @@ into hidden latency without touching the CPU pipeline.
   `memory-model.md` rules.
 - Where does the MCE physically live: per-tile controller vs. one per SoC?
   Start distributed (one per L2 slice + a small global arbiter).
+
+## 11. Predictive placement and on-demand delivery (memory lanes)
+
+The "sensor says it is heating up here, bring the buffer" loop is the core
+mechanism. It decomposes into four bounded stages, each with prior art:
+
+```
+ observe            predict             place              deliver
+ ───────            ───────             ─────              ───────
+ per-lane PMU   →   access model    →   residency/alloc →  burst / priority
+ counters           (stride, delta,     table, lifetime-    to the lane that
+ (pending, occ,     Markov, learned)    aware spad alloc    needs it
+ latency EWMA)
+```
+
+**Memory lanes.** Partition the memory system into independent lanes (channels
+/ banks / spad segments), each with its own request queue, credits and hotness
+counters. Every agent (CPU vector unit, GEMM, attention, DMA) talks to lanes
+through the coordinator. Components keep their own control loops; the
+coordinator only steers requests and allocations between lanes. This is the
+hardware version of "each component has its own independence, one brain".
+
+**Prediction.** Access sequences in this design are highly regular, so
+start simple and earn the right to learn:
+- L1 deterministic: descriptor lookahead + double buffering (already in the
+  decode path: `desc_buf_sel`, done pulse).
+- L2 per-stream predictors: stride/delta/Markov on KV page walks, weight tile
+  chains and CPU streams; a confidence counter gates the prefetch.
+- L3 learned: only when measured traces justify it. Research points: Pythia
+  (RL-based prefetching framework), TransforMAP (transformer memory access
+  prediction), Drishyam, "Learning Memory Access Patterns" (Hashemi et al.).
+  These cost area and power; a small table-driven predictor is usually enough.
+
+**Placement.** A residency table plus a lifetime-aware allocator:
+- TelaMalloc (on-chip memory allocation for production ML accelerators),
+- OnSRAM (inter-node scratchpad management),
+- SeaCache (adaptive caching for sparse accelerators).
+
+**Delivery.** Memory-side staging buffers and per-lane QoS credits: when a lane
+is saturated, requests queue there instead of stalling the whole fabric; when
+a consumer is about to need data, the burst is scheduled ahead of it.
+
+**Bounding.** Every speculative action has a TTL, a byte budget and a cancel
+condition; correctness never depends on a prediction being right. Track
+`wasted_bandwidth / useful_bandwidth` as the first-class metric.
+
+**What to build first (ties into the M0-M5 ladder):** M0 sensors per lane, then
+M1 descriptor ring, then the L2 predictor. Learned placement is L3 - a later,
+measurable step, not the starting point.
