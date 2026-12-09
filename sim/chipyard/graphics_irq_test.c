@@ -72,7 +72,7 @@ static inline uint32_t rd(uint32_t off) { return reg_read32(GFX + off); }
 static inline void wr(uint32_t off, uint32_t v) { reg_write32(GFX + off, v); }
 
 static int wait_bit(uint32_t bit) {
-    for (volatile int i = 0; i < 1000000; i++)
+    for (volatile int i = 0; i < 50000; i++)
         if (rd(G_STATUS) & bit) return 0;
     return -1;
 }
