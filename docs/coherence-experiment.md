@@ -177,3 +177,40 @@ Practical consequence: the uncached shared region + ownership protocol in
 `linux-driver-prototype.md` section 7 remains the shipping design. Hardware
 coherence stays a host-selection criterion (Ara/CVA6 already provide
 invalidation ports; Rocket would need Zicbom or a maintenance device).
+
+## Why it fails, and the fix options
+
+Measured facts:
+- Device writes reach L2/DRAM (variant B passes).
+- A CPU L1 holding dirty lines keeps serving them after a fence (variant A,
+  exit 1012).
+- `fence.i` does **not** help: the same test with `fence.i` inserted after the
+  fence still returns 1012. Rocket's DCache flush machinery is triggered by
+  `M_FLUSH_ALL` from the frontend, and the frontend only forwards the flush to
+  the D$ when it decides cached executable regions are untracked; the
+  Zifencei spec does not require D$ invalidation, so this is not a reliable
+  software trigger.
+
+RTL reading:
+- Rocket's DCache receives TileLink probes (`s1_probe`) and has a full
+  line-flush/release path, but no CSR or external port triggers it.
+- The SiFive inclusive L2 has probe-on-request logic
+  (`MSHR.scala`, `s_pprobe` when `new_meta.hit && (new_needT || state ===
+  TRUNK) && clients =/= 0`), yet inner copies survive a device Put in practice:
+  the probe either does not fire for this client path or downgrades without
+  invalidating. The L2 is the only coherence point; the L1 is not snooped.
+
+Options, ranked:
+
+| # | Approach | Effort | Verdict |
+| --- | --- | --- | --- |
+| 1 | One-directional sharing + MMIO completion (never CPU-read GPU-written DRAM) | design discipline | correct today |
+| 2 | Uncached shared window (PMA plumbing + driver mapping) | days | correct, slow-but-acceptable given `nMSHRs=0` |
+| 3 | Port Zicbom/CMO or add a maintenance CSR wired to the DCache flush port | days-weeks in a Rocket fork | only way to keep cached readback |
+| 4 | L2 snoop/invalidate fix or ACE/CHI fabric | major RTL | not a research-project path |
+| 5 | Unified core (GPU stores are LSU stores) | architecture direction | coherence by construction |
+
+Recommendation: ship #2 for the platform, keep #5 as the research claim, and
+treat "can the host's hierarchy be extended to accelerator masters?" as a
+selection criterion for the RVV host (Ara/CVA6 already expose invalidation
+ports).
