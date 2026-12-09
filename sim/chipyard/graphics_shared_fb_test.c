@@ -193,32 +193,42 @@ static int state_of(unsigned ncol, unsigned nsent) {
     return 1;                                       /* pixels visible */
 }
 
+/* Stage limiter: run with -DSTAGE=n to stop after stage n. Each run prints
+ * "$finish at NNNus; walltime X s", so consecutive stages give a measured cost
+ * per phase instead of another guess about where the cycles go. */
+#ifndef STAGE
+#define STAGE 99
+#endif
+
 int main(void) {
     uart_init();
     if (rd(G_ID) != 0x54475055u) { puts_("NOBRIDGE\n"); return 91; }
 
     uint32_t iv = 0;
     if (axil_r(I_VERSION, &iv) || iv != 2u) { puts_("BADVER\n"); return 92; }
+    if (STAGE <= 1) return 711;
 
     puts_("S\n");
 
     int rc = configure();
     if (rc) return 200 + rc;
+    if (STAGE <= 2) return 712;
 
     /* --- Variant B: cold read. CPU never touched these addresses. --- */
     int rb = start_and_wait();
     if (rb) {
-        /* No UART: printing needs a ~1.7M-cycle drain. The exit code carries the
-         * diagnosis:  200+step = bridge transaction failed (1-3 geometry, 5 colour,
-         * 6-11 vertices, 12 START, 18/19 IRQ arm)
+        /* Exit code carries the diagnosis; printing would need a ~1.7M-cycle
+         * UART drain.  200+step = bridge transaction failed (1-3 geometry,
+         * 5 colour, 6-11 vertices, 12 START, 18/19 IRQ arm)
          *  300+mask = started but no completion; bit2 pixel requests accepted,
          *              bit1 TileLink issued, bit0 TileLink responded.
-         *  500       = irq fired but the accelerator wrote no pixels. */
+         *  500+mask  = irq fired but the accelerator wrote no pixels. */
         unsigned m = (rd(G_CNT_REQ) > 0) * 4 + (rd(G_CNT_TLA) > 0) * 2 +
                      (rd(G_CNT_TLD) > 0);
         if (rb == 16) return (rd(G_PIX) > 0) ? 300 + m : 500 + m;
         return 200 + rb;
     }
+    if (STAGE <= 3) return 713;
     unsigned bcol, bsen; uint32_t bmix = 0;
 #ifdef VERBOSE
     scan(&bcol, &bsen, &bmix);
@@ -226,12 +236,15 @@ int main(void) {
     scan(&bcol, &bsen, (uint32_t *)0);
 #endif
     int bstate = state_of(bcol, bsen);
+    if (STAGE <= 4) return 714;
 
     /* --- Variant A: CPU dirties L1 with a sentinel, GPU renders, CPU re-reads. --- */
     for (unsigned i = 0; i < WIN_WORDS; i++) FB[WIN_LO + i] = SENTINEL;
     __asm__ volatile("fence" ::: "memory");
+    if (STAGE <= 5) return 715;
     int ra = start_and_wait();     /* registers already programmed */
     if (ra) return 400 + ra;                 /* second draw failed at bridge step */
+    if (STAGE <= 6) return 716;
 
     unsigned acol, asen; uint32_t amix = 0;
 #ifdef VERBOSE
