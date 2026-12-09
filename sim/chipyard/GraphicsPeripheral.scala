@@ -217,6 +217,24 @@ class GraphicsTL(params: GraphicsParams, beatBytes: Int)(implicit p: Parameters)
         true.B
       }
 
+      // Pixel-path state is declared before the register map because Scala forbids
+      // forward references, and the debug fields below read these registers.
+      val PS = RegInit(0.U(2.W))       // 0 latch, 1 issue A, 2 wait D, 3 hold B
+      val pixBusy = RegInit(false.B)
+      val reqAddr = RegInit(0.U(32.W))
+      val reqData = RegInit(0.U(32.W))
+      val reqStrb = RegInit(15.U(4.W))
+      val bPend = RegInit(false.B)
+      val bErr = RegInit(false.B)
+      val cntPixReq = RegInit(0.U(32.W))   // AXI write requests taken from the block
+      val cntTLA    = RegInit(0.U(32.W))   // PutFullData issued on TL
+      val cntTLD    = RegInit(0.U(32.W))   // TL responses acknowledged
+      val (putLegal, putBits) = edge.Put(
+        0.U, impl.io.m_axil_awaddr, 2.U,
+        data = impl.io.m_axil_wdata, mask = impl.io.m_axil_wstrb)
+      val pixPutLegal = putLegal
+      val reqBits = edge.Put(0.U, reqAddr, 2.U, data = reqData, mask = reqStrb)._2
+
       regNode.regmap(
         0x00 -> Seq(RegField.w(2, ctrlW)),
         0x04 -> Seq(RegField.w(32, cAwaddr)),
@@ -227,53 +245,58 @@ class GraphicsTL(params: GraphicsParams, beatBytes: Int)(implicit p: Parameters)
         0x18 -> Seq(RegField.r(32, rData)),
         0x1C -> Seq(RegField.r(32, 0x54475055.U)),  // "TGPU" of the wrapped block
         0x20 -> Seq(RegField.r(32, impl.io.pixels_written.pad(32))),
-        0x24 -> Seq(RegField.r(1, impl.io.irq))
+        0x24 -> Seq(RegField.r(1, impl.io.irq)),
+        // Pixel-path observability. If a draw never completes, these say whether
+        // the accelerator's AXI requests were accepted, whether TL issued them,
+        // and whether responses came back - the three places this can stall.
+        0x28 -> Seq(RegField.r(32, Cat(0.U(26.W), pixPutLegal, pixBusy, PS))),
+        0x2C -> Seq(RegField.r(32, cntPixReq)),
+        0x30 -> Seq(RegField.r(32, cntTLA)),
+        0x34 -> Seq(RegField.r(32, cntTLD))
       )
 
       // ------------------------------------------------------------------
       // Pixel side: accelerator's AXI4-Lite master -> one TL PutFullData.
       // ------------------------------------------------------------------
-      val PS = RegInit(0.U(2.W))       // 0 idle, 1 issue, 2 wait ack
-      val pixBusy = RegInit(false.B)
-      val awOk = RegInit(false.B)
-      val wOk = RegInit(false.B)
-
       impl.io.m_axil_awready := false.B
       impl.io.m_axil_wready := false.B
-      impl.io.m_axil_bvalid := false.B
-      impl.io.m_axil_bresp := 0.U
+      impl.io.m_axil_bvalid := bPend
+      impl.io.m_axil_bresp := Mux(bErr, 2.U, 0.U)
       tl.a.valid := false.B
       tl.a.bits := DontCare
       tl.d.ready := false.B
-
-      val (putLegal, putBits) = edge.Put(
-        0.U, impl.io.m_axil_awaddr, 2.U,
-        data = impl.io.m_axil_wdata, mask = impl.io.m_axil_wstrb)
 
       val accept = !pixBusy && putLegal
       when(PS === 0.U) {
         when(impl.io.m_axil_awvalid && impl.io.m_axil_wvalid && accept) {
           impl.io.m_axil_awready := true.B
           impl.io.m_axil_wready := true.B
-          awOk := true.B
-          wOk := true.B
+          cntPixReq := cntPixReq + 1.U
+          reqAddr := impl.io.m_axil_awaddr
+          reqData := impl.io.m_axil_wdata
+          reqStrb := impl.io.m_axil_wstrb
           pixBusy := true.B
-          tl.a.valid := true.B
-          tl.a.bits := putBits
           PS := 1.U
         }
       }.elsewhen(PS === 1.U) {
         tl.a.valid := true.B
-        tl.a.bits := putBits
-        when(tl.a.fire) { PS := 2.U }
-      }.otherwise {
+        tl.a.bits := reqBits
+        when(tl.a.fire) {
+          cntTLA := cntTLA + 1.U
+          PS := 2.U
+        }
+      }.elsewhen(PS === 2.U) {
         tl.d.ready := true.B
         when(tl.d.fire) {
-          impl.io.m_axil_bvalid := true.B
-          impl.io.m_axil_bresp := Mux(tl.d.bits.denied || tl.d.bits.corrupt, 2.U, 0.U)
+          cntTLD := cntTLD + 1.U
+          bErr := tl.d.bits.denied || tl.d.bits.corrupt
+          bPend := true.B
+          PS := 3.U
+        }
+      }.otherwise {
+        when(impl.io.m_axil_bready) {
+          bPend := false.B
           pixBusy := false.B
-          awOk := false.B
-          wOk := false.B
           PS := 0.U
         }
       }

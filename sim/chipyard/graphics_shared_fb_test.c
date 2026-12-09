@@ -13,8 +13,11 @@
  *                data - the "no hardware coherence" gap stated in
  *                docs/memory-model.md, now demonstrated rather than assumed.
  *
- * Exit code: 100 + 10*Bmatch + Amitch, where match counts correct pixels out of
- * 1024 words. UART prints a one-line summary.
+ * Exit code: 100 + 10*Bmatch + Amatch, where match means the draw left pixels the
+ * CPU could read back. The region is 64x64 RGBA = 4096 words = 16 KiB, which fits
+ * the 32 KiB L1D, so a stale read in variant A is meaningful rather than an
+ * eviction accident. UART prints a summary and, on failure, the pixel-path
+ * counters.
  */
 #include <stdint.h>
 
@@ -31,6 +34,10 @@
 #define G_ID       0x1C
 #define G_PIX      0x20
 #define G_IRQ      0x24
+#define G_PIXSTATE 0x28   /* [1:0] pixel FSM state, [2] pixBusy, [3] putLegal */
+#define G_CNT_REQ  0x2C   /* AXI write requests taken from the accelerator */
+#define G_CNT_TLA  0x30   /* PutFullData issued on TileLink */
+#define G_CNT_TLD  0x34   /* TileLink responses acknowledged */
 
 #define ST_WR_DONE (1u << 0)
 #define ST_RD_DONE (1u << 1)
@@ -78,7 +85,10 @@ static inline uint32_t rd(uint32_t off) { return reg_read32(GFX + off); }
 static inline void wr(uint32_t off, uint32_t v) { reg_write32(GFX + off, v); }
 
 static int wait_bit(uint32_t bit) {
-    for (volatile int i = 0; i < 1000000; i++)
+    /* A bridge transaction completes in well under 100 cycles; a large budget
+     * here turns one stuck transaction into hundreds of thousands of wasted
+     * cycles, which is what made the first runs time out without reporting. */
+    for (volatile int i = 0; i < 2000; i++)
         if (rd(G_STATUS) & bit) return 0;
     return -1;
 }
@@ -121,6 +131,18 @@ static uint32_t crc32(const volatile uint32_t *p, unsigned words) {
 #define COLOR    0xFF336699u
 #define FP(v)    ((uint32_t)((int)(v) * 65536))
 
+/* Called when a draw stalls: shows exactly how far the pixel path got.
+ * req=0 means the bridge never accepted an AXI request (putLegal/state);
+ * req>0, a=0 means TileLink refused to issue; a>0, d=0 means no response. */
+static void dump_pixstate(void) {
+    puts_("  st"); putu_(rd(G_PIXSTATE));
+    puts_(" req"); putu_(rd(G_CNT_REQ));
+    puts_(" a"); putu_(rd(G_CNT_TLA));
+    puts_(" d"); putu_(rd(G_CNT_TLD));
+    puts_(" px"); putu_(rd(G_PIX));
+    puts_("\n");
+}
+
 static int draw(void) {
     if (axil_w(I_FB_BASE, (uint32_t)(uintptr_t)FB)) return 1;
     if (axil_w(I_FB_STRIDE, STRIDE)) return 2;
@@ -135,7 +157,10 @@ static int draw(void) {
     if (axil_w(0x44, FP(30))) return 11;
     if (axil_w(I_CTRL, I_START)) return 12;
 
-    for (volatile int i = 0; i < 3000000; i++) {
+    /* Each iteration is a full bridge transaction (several MMIO accesses), so a
+     * large budget costs millions of cycles and the run times out before it can
+     * report. 300 attempts is far more than the ~2k cycles this draw needs. */
+    for (volatile int i = 0; i < 300; i++) {
         uint32_t st;
         if (axil_r(I_STATUS, &st)) return 13;
         if (st & I_ERR) return 14;
@@ -166,6 +191,21 @@ int main(void) {
 
     /* --- Variant B: cold read. CPU never touched these addresses. --- */
     int rb = draw();
+    if (rb) {
+        /* No UART here: printing would need a ~1.7M-cycle drain to flush and the
+         * exit code carries the diagnosis for free.
+         *   200+step  : a bridge transaction failed (step 1-3 geometry, 5 colour,
+         *               6-11 vertices, 12 START, 13 poll fail, 14 bus error)
+         *   300+mask  : the draw started but DONE never came. mask bit2 = pixel
+         *               requests were accepted, bit1 = TileLink issued, bit0 =
+         *               TileLink responded. */
+        if (rb == 15) {
+            unsigned m = (rd(G_CNT_REQ) > 0) * 4 + (rd(G_CNT_TLA) > 0) * 2 +
+                         (rd(G_CNT_TLD) > 0);
+            return 300 + m;
+        }
+        return 200 + rb;
+    }
     unsigned bcol = count_color();
     uint32_t bcrc = crc32(FB, WORDS);
 
@@ -178,6 +218,7 @@ int main(void) {
     uint32_t acrc = crc32(FB, WORDS);
 
     uint32_t pix = rd(G_PIX);
+    dump_pixstate();          // bridge counters, so the run is self-describing
     puts_("B"); putu_(rb); puts_(" "); putu_(bcol); puts_(" A"); putu_(ra);
     puts_(" "); putu_(asent); puts_(" "); putu_(acol); puts_(" P"); putu_(pix);
     puts_(" C"); puthex_(bcrc); puts_(" "); puthex_(acrc);

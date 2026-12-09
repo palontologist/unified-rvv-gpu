@@ -41,7 +41,7 @@ Because the accelerator speaks AXI4-Lite on both sides, the wrapper provides:
 | Variant | Sequence | What it proves |
 |---|---|---|
 | **B (cold)** | draw -> CPU reads framebuffer | Write path lands in memory the CPU can reach. Every read misses L1, so this is the *optimistic* case and must pass. |
-| **A (warm)** | CPU fills 1024 words with `0xDEADBEEF` (dirtying L1) -> `fence` -> draw -> CPU re-reads | Whether the CPU sees GPU-written data or its own stale lines. `fence` orders accesses; it does **not** evict or invalidate, which is exactly the gap the doc describes. |
+| **A (warm)** | CPU fills all 4096 words (16 KiB) with `0xDEADBEEF` (dirtying L1) -> `fence` -> draw -> CPU re-reads | Whether the CPU sees GPU-written data or its own stale lines. `fence` orders accesses; it does **not** evict or invalidate, which is exactly the gap the doc describes. |
 
 Reported per variant: `draw()` return code, count of pixels equal to the drawn
 colour, count still equal to the sentinel (A only), accelerator `PIXEL_COUNT`,
