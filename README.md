@@ -35,7 +35,7 @@ Added a batch=1 decode direction (memory/data-movement first): 1.5B–7B INT4, 2
 
 - Spec/plan: `docs/edge-llm-decode-spec.md`, `docs/decode-build-plan.md`
 - Models/sims: `python3 examples/llm_decode_roofline.py`, `python3 examples/dma_scratchpad_microbench.py`, `python3 examples/gemm_tile_microbench.py`, `python3 examples/decode_step_sim.py`
-- RTL reference path: `examples/rtl/` (DMA + double-buffered scratchpad + INT4 GEMV `decode_top`, paged KV address generator, attention decode stub, `tb_decode_top.sv`)
+- RTL reference path: `examples/rtl/` (full tiny-gpu reference IP: GPU core with rasterizer/texture/framebuffer/L1/ROB/vector ALU, DMA + double-buffered scratchpad + INT4 GEMV `decode_top`, paged KV address generator, attention decode, `tb_decode_top.sv` / `tb_decode_kv_top.sv`)
 
 Measured reference: 64KB linear DMA BW util 87.95% (lat=20,out=32, >85% pass); INT4 GEMV keeps up with SKU B (204 MACs/cycle needed @1GHz, 256 lanes); paged-KV INT8 max_err 0.0009; end-to-end 7B INT4 @2k SKU B 23.80 tok/s, 42.02 ms/tok, 1.98 tok/s/W, roofline gap 9.3%; iverilog decode_top RTL sim PASS.
 
