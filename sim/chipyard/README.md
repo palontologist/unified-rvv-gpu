@@ -59,6 +59,29 @@ nix shell nixpkgs#pkgsCross.riscv64-embedded.buildPackages.gcc --command   make 
 make compile RISCV_PREFIX=riscv64-unknown-elf CHIPYARD_TESTS=../../chipyard/tests
 ```
 
+## Where the source of truth lives
+
+Three copies of the peripheral exist, and confusing them has already produced a
+wrong claim in these docs, so:
+
+- **RTL under test: `tiny-gpu/src`.** The build tree's `DecodeKvBlackBox` loads
+  its `addPath` files from there. `unified-rvv-gpu/examples/rtl` is a snapshot;
+  the six DMA files (`decode_kv_top`, `dma_engine`, `scratchpad`,
+  `gemm_tile_int4`, `kv_pager`, `attention_decode`) were verified byte-identical
+  to `tiny-gpu/src` on 2026-12-09.
+- **Chisel wrapper: the build tree copy** at
+  `chipyard/generators/chipyard/src/main/scala/example/DecodeKvPeripheral.scala`
+  is what actually elaborates. Edit that, then mirror it into
+  `tiny-gpu/sim/chipyard/` and `unified-rvv-gpu/sim/chipyard/`.
+- Before 2026-12-09 both repo mirrors were stale relative to the build tree:
+  neither had the `attn_done_latch` registers, yet `decode_kv_stress_test.c`
+  checks "latched status persistence and clearing on restart". That means
+  tiny-gpu's checked-in test and its checked-in peripheral disagreed, and its own
+  `make run` would not reproduce the PASS recorded in
+  `docs/decode-kv-verification-results.md`. The verification itself was valid -
+  it ran against the build-tree wrapper and tiny-gpu RTL - but it was not
+  reproducible from either repo alone. Both mirrors now carry the v2 wrapper.
+
 ## Build environment (this machine)
 
 `make CONFIG=chipyard.DecodeKvRocketConfig` alone fails here. Three separate
