@@ -194,9 +194,11 @@ static int probe(int prefilled) {
     /* No pixel outside the triangle may be written: catches stride/offset bugs. */
     for (unsigned i = 0; i < 3; i++)
         if (FB[OUT[i]] == COLOR) return 3;
-    if (fresh) return 1;
+    /* Strict: ALL six probes must agree. (The earlier any-fresh rule let
+     * partial L1 eviction masquerade as coherence, 2026-12-15.) */
+    if (fresh == 6) return 1;
     if (prefilled && stale == 6) return 2;
-    return prefilled ? 3 : 2;
+    return 3;
 }
 
 /* Stage limiter: run with -DSTAGE=n to stop after stage n. Each run prints

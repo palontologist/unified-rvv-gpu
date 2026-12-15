@@ -222,13 +222,27 @@ class GraphicsTL(params: GraphicsParams, beatBytes: Int)(implicit p: Parameters)
       val PS = RegInit(0.U(2.W))       // 0 latch, 1 issue A, 2 wait D, 3 hold B
       val pixBusy = RegInit(false.B)
       val reqAddr = RegInit(0.U(32.W))
-      val reqData = RegInit(0.U(32.W))
-      val reqStrb = RegInit(15.U(4.W))
+      val reqData = RegInit(0.U(64.W))   // beat-aligned: word placed at addr[2] half
+      val reqStrb = RegInit(15.U(8.W))   // beat byte enables
       val bPend = RegInit(false.B)
       val bErr = RegInit(false.B)
       val cntPixReq = RegInit(0.U(32.W))   // AXI write requests taken from the block
       val cntTLA    = RegInit(0.U(32.W))   // PutFullData issued on TL
       val cntTLD    = RegInit(0.U(32.W))   // TL responses acknowledged
+      // MMIO readback window: CPU reads framebuffer pixels through this
+      // wrapper (its TL Get goes straight to the framebuffer memory),
+      // bypassing CPU L1/L2 caches entirely. This is the decisive
+      // readback path when device writes are non-coherent with the CPU
+      // caches (measured 1012 on Rocket+InclusiveCache in every
+      // placement tried: DRAM, uncached window, through-L2/MBUS).
+      val rbAddr  = RegInit(0.U(32.W))
+      val rbData  = RegInit(0.U(32.W))
+      val rbState = RegInit(0.U(2.W))       // 0 idle, 1 issue Get, 2 wait D
+      val rbGo    = RegInit(false.B)
+      val rbDone  = RegInit(false.B)
+      val rbErr   = RegInit(false.B)
+      val rbLegal = RegInit(false.B)
+      val (rbLegal0, rbBits) = edge.Get(0.U, rbAddr, 2.U)
       val (putLegal, putBits) = edge.Put(
         0.U, impl.io.m_axil_awaddr, 2.U,
         data = impl.io.m_axil_wdata, mask = impl.io.m_axil_wstrb)
@@ -252,7 +266,15 @@ class GraphicsTL(params: GraphicsParams, beatBytes: Int)(implicit p: Parameters)
         0x28 -> Seq(RegField.r(32, Cat(0.U(26.W), pixPutLegal, pixBusy, PS))),
         0x2C -> Seq(RegField.r(32, cntPixReq)),
         0x30 -> Seq(RegField.r(32, cntTLA)),
-        0x34 -> Seq(RegField.r(32, cntTLD))
+        0x34 -> Seq(RegField.r(32, cntTLD)),
+        // Readback window: write addr, write GO=1 to 0x3C, poll DONE in
+        // 0x40, read word from 0x44. Serialized with pixel writes (the
+        // block's writes stall while a readback is in flight).
+        0x38 -> Seq(RegField.w(32, rbAddr)),
+        0x3C -> Seq(RegField.w(1, { (valid: Bool, data: UInt) =>
+          when (valid && data(0)) { rbGo := true.B }; true.B })),
+        0x40 -> Seq(RegField.r(32, Cat(0.U(30.W), rbErr, rbDone))),
+        0x44 -> Seq(RegField.r(32, rbData))
       )
 
       // ------------------------------------------------------------------
@@ -266,15 +288,25 @@ class GraphicsTL(params: GraphicsParams, beatBytes: Int)(implicit p: Parameters)
       tl.a.bits := DontCare
       tl.d.ready := false.B
 
-      val accept = !pixBusy && putLegal
+      val accept = !pixBusy && putLegal && rbState === 0.U
       when(PS === 0.U) {
         when(impl.io.m_axil_awvalid && impl.io.m_axil_wvalid && accept) {
           impl.io.m_axil_awready := true.B
           impl.io.m_axil_wready := true.B
           cntPixReq := cntPixReq + 1.U
           reqAddr := impl.io.m_axil_awaddr
-          reqData := impl.io.m_axil_wdata
-          reqStrb := impl.io.m_axil_wstrb
+          // TL PutFullData data/mask are beat-relative: a word at byte
+          // offset 4 of an 8B beat must sit in data[63:32] with mask in
+          // the upper nibble. Passing the AXI word unshifted (previous
+          // bug) wrote upper-half pixels into the lower half -- invisible
+          // vs DRAM/L2 (which place by address), exposed by TLTestRAM
+          // (odd-word probes read uninitialized upper halves).
+          reqData := Mux(impl.io.m_axil_awaddr(2),
+                         Cat(impl.io.m_axil_wdata, 0.U(32.W)),
+                         Cat(0.U(32.W), impl.io.m_axil_wdata))
+          reqStrb := Mux(impl.io.m_axil_awaddr(2),
+                         Cat(impl.io.m_axil_wstrb, 0.U(4.W)),
+                         Cat(0.U(4.W), impl.io.m_axil_wstrb))
           pixBusy := true.B
           PS := 1.U
         }
@@ -311,6 +343,44 @@ class GraphicsTL(params: GraphicsParams, beatBytes: Int)(implicit p: Parameters)
           bPend := false.B
           pixBusy := false.B
           PS := 0.U
+        }
+      }
+
+      // ---- Readback FSM (shares tl.a/tl.d with the pixel path; the two
+      // are mutually exclusive: pixel accepts stall while rbState != 0 and
+      // readback issues only while the pixel FSM is idle). Assignments
+      // here come after the pixel FSM defaults, so they win when active.
+      when (rbState === 0.U) {
+        when (rbGo) {
+          rbGo := false.B
+          rbLegal := rbLegal0
+          rbErr := !rbLegal0
+          rbDone := !rbLegal0
+          rbState := Mux(rbLegal0, 1.U, 0.U)
+        }
+      }.elsewhen (rbState === 1.U) {
+        when (PS === 0.U) {
+          tl.a.valid := true.B
+          tl.a.bits := rbBits
+          tl.d.ready := true.B
+          when (tl.a.fire) { rbState := 2.U }
+          // Zero-latency slave (TLTestRAM) can return D the same cycle A
+          // fires; capture it here too (after the a.fire transition, so a
+          // same-cycle D wins and goes straight to idle/done).
+          when (tl.d.fire) {
+            rbData := Mux(rbAddr(2), tl.d.bits.data(63, 32), tl.d.bits.data(31, 0))
+            rbErr := tl.d.bits.denied || tl.d.bits.corrupt || !rbLegal
+            rbDone := true.B
+            rbState := 0.U
+          }
+        }
+      }.otherwise {
+        tl.d.ready := true.B
+        when (tl.d.fire) {
+          rbData := Mux(rbAddr(2), tl.d.bits.data(63, 32), tl.d.bits.data(31, 0))
+          rbErr := tl.d.bits.denied || tl.d.bits.corrupt || !rbLegal
+          rbDone := true.B
+          rbState := 0.U
         }
       }
 
@@ -354,14 +424,15 @@ case object FrameBufferRamKey extends Field[Boolean](false)
 
 trait CanHavePeripheryFrameBuffer { this: BaseSubsystem =>
   if (p(FrameBufferRamKey)) {
-    // On MBUS (below the InclusiveCache), NOT SBUS: all framebuffer traffic
-    // (CPU loads/stores and graphics PutFulls) funnels through the L2, whose
-    // directory probes L1 on device writes -- the open486 "blitter through
-    // the bridge" pattern. On SBUS the graphics writes bypassed the L2
-    // entirely and Variant A stayed stale (1012) even with an UNCACHED
-    // region, L1 eviction, and L2 Invalidate64.
-    val mbus = locateTLBusWrapper(MBUS)
-    val fbDomain = mbus.generateSynchronousDomain("framebuffer_ram")
+    // On SBUS (NOT MBUS): the graphics wrapper's MMIO readback Gets reach
+    // the RAM directly, bypassing L1/L2 -- that is the readback path that
+    // works regardless of cache state (see graphics_readback_test.c).
+    // MBUS (through-L2) placement was tried 2026-12-15: still 1012,
+    // because InclusiveCache Put handling for this non-caching client
+    // does not make CPU reads fresh (probe/merge path); SBUS placement
+    // keeps the device directly readable by the wrapper.
+    val sbus = locateTLBusWrapper(SBUS)
+    val fbDomain = sbus.generateSynchronousDomain("framebuffer_ram")
     val fb = fbDomain { LazyModule(new TLTestRAM(
       address = AddressSet(0x40000000L, 0x3FFF),   // 16 KiB: 64x64 RGBA
       executable = false,
@@ -370,8 +441,8 @@ trait CanHavePeripheryFrameBuffer { this: BaseSubsystem =>
     // TLTestRAM (its a.ready is tied to its d.ready, which traces back to
     // the graphics wrapper's tl.d.ready, asserted only in its wait state:
     // without the delayer the A channel deadlocks, exit 304).
-    fb.node := mbus.coupleTo("framebuffer_ram") {
-      TLDelayer(0.25) := TLFragmenter(mbus.beatBytes, mbus.blockBytes) := _
+    fb.node := sbus.coupleTo("framebuffer_ram") {
+      TLDelayer(0.25) := TLFragmenter(sbus.beatBytes, sbus.blockBytes) := _
     }
   }
 }

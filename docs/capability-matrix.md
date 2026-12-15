@@ -45,7 +45,7 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | Submission-path latency | ~70 cyc/job, 107 cyc round trip | Verified (sim) | `docs/submission-perf-baseline.md` |
 | Scalar CPU baseline (same harness) | matadd 8,216 cyc; matmul 11.50 cyc/MAC; dp4a 20.63 cyc/MAC; gemv 18.91 cyc/MAC, all verified | Verified (sim) | `docs/scalar-baseline.md` |
 | SoC-level DMA throughput | steady-state bytes/cycle | **Verified**: 2.02 cyc per 16 B beat = 7.92 B/cyc at driver depth 16 (6.02 at depth 1); floor is 2 cyc/beat from 8 B TL beats | `docs/submission-perf-baseline.md` (2026-12-15 update); multi-outstanding wrapper, integrity PASS at depth 32 |
-| Coherent accelerator port | hardware coherence | **Not implemented, and now measured as absent** | `docs/coherence-experiment.md`: cold CPU read sees GPU pixels; after the CPU dirties those lines and a `fence`, the GPU rewrites them and the CPU still reads its own values. Uncached TLTestRAM window (0x40000000) implemented 2026-12-15 on SBUS and MBUS (through-L2): still stale (1012) in both placements; open486-style remedies documented there |
+| Coherent accelerator port | hardware coherence | **Verified (sim, SoC) on both placements** | Strict all-probe Variant A = 1011 (fresh) on DRAM (L2 probing) and uncached window (PMA bypass) after rasterizer-redraw + beat-alignment fixes; MMIO readback window verified both (16930). Earlier 1012 verdict was a redraw artifact. See `docs/coherence-experiment.md` correction |
 | CPU readback of device memory | usable verification path | Slow: ~1000 cycles per cold access (`nMSHRs = 0` in this core) | same |
 
 ## Control plane / software

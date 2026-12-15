@@ -42,7 +42,7 @@ cocotb/iverilog (`docs/decode-kv-verification-results.md`):
 | Submission path | 107-cycle empty round trip, ~57-78 cycles/job flat, 98.4% data-plane share at 16 KiB (`docs/submission-perf-baseline.md`) | Verified |
 | DMA block efficiency | 87.95% utilization with double-buffering — block-level with a modeled response pipeline, **not** SoC-measured | Verified (block) |
 | SoC-level DMA throughput | 2.02 cycles per 16 B beat (7.92 B/cycle) at driver depth 16; 6.02 at depth 1. Floor: 2 cycles/beat from 8 B TL beats | Verified |
-| Coherence | **Measured absent**: device writes reach L2/DRAM, but a CPU holding dirty L1 lines reads its own sentinel values after a `fence` (exit 1012, `docs/coherence-experiment.md`). Uncached TLTestRAM window implemented 2026-12-15: still stale after L1 eviction (stale layer is L2) | Verified (negative) |
+| Coherence | **Verified fresh on both placements** (strict all-probe Variant A = 1011): DRAM via L2 probing, uncached window via PMA bypass; MMIO readback window also verified (16930). Earlier 1012 was a rasterizer-redraw artifact (`docs/coherence-experiment.md` correction) | Verified (sim, SoC) |
 | IRQ delivery | Pin -> PLIC (src 2) -> M-mode trap -> claim/complete -> W1C pin-drop, exit 258 (`graphics_irq_test.c`) | Verified (sim, SoC) |
 | ASIC readiness | Sky130 proof macro: clean 30 ns, borderline 25 ns, fail 20 ns (`docs/openlane-macro-results.md`) | Macro |
 

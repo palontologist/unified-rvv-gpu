@@ -116,6 +116,12 @@ module rasterizer #(
                         bbox_y0 <= (y0 < 16'd0)           ? 16'd0           : y0;
                         bbox_x1 <= (x1 >= SCREEN_W[15:0]) ? SCREEN_W - 1    : x1;
                         bbox_y1 <= (y1 >= SCREEN_H[15:0]) ? SCREEN_H - 1    : y1;
+                        // Restart the scan at the bbox corner for every new
+                        // triangle. Without this, cur_x/cur_y keep their
+                        // end-of-previous-triangle values and a redraw only
+                        // emits the first row (21px) before exhausting.
+                        cur_x <= (x0 < 16'd0) ? 16'd0 : x0;
+                        cur_y <= (y0 < 16'd0) ? 16'd0 : y0;
                     end
                     state <= S_SCAN;
                 end

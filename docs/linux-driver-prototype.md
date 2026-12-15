@@ -96,10 +96,14 @@ interface against the Renode/Verilator models before any board exists.
 
 ## 7. Shared buffers without hardware coherence (measured obligation)
 
-Measured on `GraphicsRocketConfig` (`docs/coherence-experiment.md`): accelerator
-writes reach L2/DRAM, but a CPU L1 holding dirty lines does not see them after a
-`fence`. A fence orders accesses; it does not evict or invalidate. Until a
-coherent accelerator port exists, the driver must do the work:
+Correction (2026-12-15, `docs/coherence-experiment.md`): with the rasterizer
+redraw bug fixed, Variant A reads **fresh** under strict all-probe tests in
+both placements — DRAM via InclusiveCache probing of dirty L1 lines, and
+the uncached window via PMA bypass — and the wrapper MMIO readback window
+verifies on both (exit 16930). The obligations below remain the
+conservative driver protocol (they cost little and protect other hosts/
+placements without an invalidation path for accelerator masters), but they
+are no longer forced by measured incoherence on this hierarchy:
 
 - **Allocate** shared buffers as reserved contiguous memory (CMA, a dma-buf
   heap, or a reserved-memory node), never ordinary cached malloc.
@@ -112,9 +116,14 @@ coherent accelerator port exists, the driver must do the work:
 - **Enforce ownership explicitly**: CPU owns the buffer until it hands off
   (after a clean), accelerator owns it while working, CPU invalidates before
   reading results.
-- **Invalidation is mandatory, not optional**: dirty CPU lines are written back
-  when evicted and can silently overwrite accelerator output. This is worse
-  than a stale read and is why "map it cached and fence" is not a valid design.
+- **Invalidation is mandatory where the host has no device-invalidation
+  path**: dirty CPU lines are written back when evicted and can silently
+  overwrite accelerator output — worse than a stale read. On
+  Rocket+InclusiveCache with a DRAM framebuffer, L2 probing on graphics
+  Puts maintains coherence (verified 1011 strict), and an uncacheable
+  window avoids the question entirely; on hosts without snooping for
+  accelerator masters, "map it cached and fence" remains invalid
+  (a fence orders accesses; it does not evict or invalidate).
 - **One-directional sharing** is the simplest correct protocol today:
   CPU -> accelerator data buffers, results back through MMIO/mailbox/status
   words rather than CPU reads of accelerator-written DRAM.

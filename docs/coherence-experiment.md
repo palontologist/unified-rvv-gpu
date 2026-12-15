@@ -277,3 +277,46 @@ pin, same pattern as the shared-fb test), and the handler read
 `mcause` into a `uint32_t`, truncating RV64 `0x800000000000000B` to
 `0x0B` so it re-trapped forever without claiming. The trap path itself
 was always working.
+
+## Correction 2026-12-15 (later): Variant A was measuring a rasterizer redraw bug
+
+Two further bugs were found while implementing the MMIO readback window,
+and they invalidate the 1012-based conclusions above (retained for
+history; superseded by this section):
+
+1. **Rasterizer redraw bug (the big one).** `rasterizer.sv` never resets
+   `cur_x/cur_y` between triangles. A second START without soft reset
+   resumes the scan from the previous triangle's end position and emits
+   only the first row (21 pixels) before exhausting — the six Variant A
+   probes (rows 11–25) are never rewritten, so sentinel reads were
+   expected regardless of coherence. Evidence: redraw write counts
+   (21 without reset, 661 with soft reset, counters at wrapper 0x2C).
+   Fix: initialize scan position from the bounding-box corner in
+   `S_SETUP` (tiny-gpu `src/rasterizer.sv` + `examples/rtl/` snapshot).
+2. **Wrapper beat-alignment bug.** The pixel latch passed AXI word data
+   unshifted into the TileLink beat with a low-nibble mask, so words at
+   byte offset 4 landed in the beat's lower half. Invisible against
+   DRAM/L2 (which place by address), exposed by TLTestRAM odd-word
+   probes reading uninitialized upper halves. Fix: shift data/mask by
+   `awaddr[2]` into beat position (also fixed the same-cycle-D capture
+   in the new readback FSM, mirroring the pixel path).
+
+Also strengthened: `probe()` now requires **all six** probes to agree
+(the earlier any-fresh rule let partial L1 eviction masquerade as
+coherence; partial results now return 3).
+
+**Corrected verdicts (strict all-probe, fixed RTL):**
+
+| Placement | Variant A (direct CPU reads) | MMIO readback |
+|---|---:|---:|
+| DRAM (cached, through InclusiveCache) | **1011 fresh** (L2 probes invalidate dirty L1 lines on graphics Puts) | **16930** (mmask=63, dmask=63) |
+| Uncached TLTestRAM window @0x40000000 (SBUS) | **1011 fresh** (PMA-uncacheable bypass) | **16930** |
+| TLTestRAM on MBUS (through-L2) | superseded/confounded by redraw bug; not retested — SBUS window already works | - |
+
+So on this hierarchy coherence holds in both shippable placements once
+the block bugs are fixed. The driver ownership/completion protocol in
+`linux-driver-prototype.md` section 7 remains prudent (and necessary
+for hosts without an invalidation path for accelerator masters), but
+it is no longer forced by measured incoherence here. The earlier
+"stale layer is L2" and "through-L2 doesn't probe" conclusions above
+are withdrawn: they were drawn from redraw-contaminated runs.
