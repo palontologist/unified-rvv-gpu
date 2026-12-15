@@ -50,18 +50,41 @@
 #define PLIC_THRESH0 (PLIC_BASE + 0x200000u)
 #define PLIC_CLAIM0  (PLIC_BASE + 0x200004u)
 
+/* SimUART markers (same setup as decode_kv_perf_test.c): stage letters
+ * localize a hang/assertion to a phase; drain before exit so TX completes. */
+#define UART        0x10020000u
+static unsigned tx_chars;
+static void uart_putc_(char c) {
+    while (*(volatile uint32_t *)(UART + 0x00) & 0x80000000u) ;
+    *(volatile uint32_t *)(UART + 0x00) = (uint8_t)c;
+    tx_chars++;
+}
+static void uart_stage(char c) { uart_putc_(c); }
+static void uart_drain(void) {
+    uint64_t v;
+    __asm__ volatile("csrr %0, mcycle" : "=r"(v));
+    uint64_t deadline = v + (uint64_t)tx_chars * 10ull * 4345ull + 20000ull;
+    tx_chars = 0;
+    for (;;) { __asm__ volatile("csrr %0, mcycle" : "=r"(v)); if (v >= deadline) break; }
+}
+
 static volatile uint32_t trap_count;
 static volatile uint32_t claimed;
 static volatile uint32_t trap_cause;
 
 void __attribute__((interrupt("machine"), aligned(4))) trap_handler(void) {
-    uint32_t cause;
+    /* RV64 mcause is 64-bit: interrupt bit is bit63, code in low bits.
+     * Reading into uint32_t truncates 0x800000000000000B to 0x0B and the
+     * MEI check never matches (found 2026-12-15: handler re-trapped
+     * forever without claiming). Use uint64_t. */
+    uint64_t cause;
     __asm__ volatile("csrr %0, mcause" : "=r"(cause));
-    trap_cause = cause;
-    if (cause == 0x8000000Bu) { /* machine external interrupt */
+    trap_cause = (uint32_t)cause;
+    if (cause == 0x800000000000000BULL) { /* machine external interrupt */
         uint32_t c = *(volatile uint32_t *)PLIC_CLAIM0;
         claimed = c;
         trap_count++;
+        uart_putc_('T');
         /* Disarm so a stuck cause cannot re-trap: no MMIO in trap context. */
         *(volatile uint32_t *)PLIC_ENABLE0 = 0u;
         *(volatile uint32_t *)PLIC_CLAIM0 = c; /* complete */
@@ -72,7 +95,10 @@ static inline uint32_t rd(uint32_t off) { return reg_read32(GFX + off); }
 static inline void wr(uint32_t off, uint32_t v) { reg_write32(GFX + off, v); }
 
 static int wait_bit(uint32_t bit) {
-    for (volatile int i = 0; i < 50000; i++)
+    /* Tiny budget, same lesson as graphics_shared_fb_test.c: a completed
+     * bridge transaction shows within a few polls; a large budget turns
+     * every failure into tens of minutes of wall time at ~48 us-sim/s. */
+    for (volatile int i = 0; i < 40; i++)
         if (rd(G_STATUS) & bit) return 0;
     return -1;
 }
@@ -111,33 +137,42 @@ static int draw(void) {
     if (axil_w(0x3C, FP(10))) return 8;
     if (axil_w(0x40, FP(10))) return 9;
     if (axil_w(0x44, FP(30))) return 10;
+    /* Clear any stale latch, arm the completion IRQ, start, then poll the
+     * mirrored irq pin (one MMIO read per poll) instead of serialized
+     * bridge reads of I_STATUS — the shared_fb pattern. The pin stays
+     * asserted (DONE latched) until the W1C in main step 5. */
+    if (axil_w(I_IRQ_ST, 1)) return 14;
+    if (axil_w(I_IRQ_EN, 1)) return 15;
     if (axil_w(I_CTRL, I_START)) return 11;
 
-    for (volatile int i = 0; i < 3000000; i++) {
-        uint32_t st;
-        if (axil_r(I_STATUS, &st)) return 12;
-        if (st & I_DONE) return 0;
-    }
-    return 13;
+    for (volatile int i = 0; i < 600; i++)
+        if (rd(G_IRQ) & 1u) return 0;
+    return 16;                    /* completion never signalled */
 }
 
 int main(void) {
+    *(volatile uint32_t *)(UART + 0x18) = 4344u;   /* div 115200 at 500 MHz SoC / 100 MHz adapter */
+    *(volatile uint32_t *)(UART + 0x08) = 1u;      /* txen */
     if (rd(G_ID) != 0x54475055u) return 0x10;
 
     /* 1. Draw first, on the verified path. */
+    uart_stage('A');
     int dr = draw();
-    if (dr) return 0x20 | dr;
+    uart_stage('B');
+    if (dr) { uart_drain(); return 0x20 | dr; }
 
     /* 2. Enable the accelerator IRQ; the pin should assert (DONE is latched). */
     if (axil_w(I_IRQ_EN, 1)) return 0x31;
     uint32_t pin = rd(G_IRQ) & 1u;
-    if (!pin) return 0x33;
+    uart_stage('C');
+    if (!pin) { uart_drain(); return 0x33; }
 
     /* 3. The line should now be pending in the PLIC. */
     uint32_t pend = *(volatile uint32_t *)PLIC_PENDING;
     int src = 0;
     for (int i = 1; i < 32; i++) if (pend & (1u << i)) { src = i; break; }
-    if (!src) return 0x34;
+    uart_stage('D');
+    if (!src) { uart_drain(); return 0x34; }
 
     /* 4. Enable it and take a real trap. */
     __asm__ volatile("csrw mtvec, %0" :: "r"((uintptr_t)&trap_handler));
@@ -146,16 +181,20 @@ int main(void) {
     *(volatile uint32_t *)PLIC_ENABLE0 = 1u << src;
     *(volatile uint32_t *)PLIC_THRESH0 = 0u;
     __asm__ volatile("csrs mstatus, %0" :: "r"(1u << 3)); /* MIE */
+    uart_stage('F');
 
     for (volatile int i = 0; i < 200000 && !trap_count; i++) ;
     __asm__ volatile("csrc mstatus, %0" :: "r"(1u << 3));
 
-    if (!trap_count) return 0x35;
-    if (claimed != (uint32_t)src) return 0x36;
+    uart_stage('E');
+    if (!trap_count) { uart_drain(); return 0x35; }
+    if (claimed != (uint32_t)src) { uart_drain(); return 0x36; }
 
     /* 5. W1C the accelerator cause from thread context; the pin must drop. */
     if (axil_w(I_IRQ_ST, 1)) return 0x32;
-    if (rd(G_IRQ) & 1u) return 0x37;
+    if (rd(G_IRQ) & 1u) { uart_drain(); return 0x37; }
 
+    uart_stage('P');
+    uart_drain();
     return 0x100 | src;
 }

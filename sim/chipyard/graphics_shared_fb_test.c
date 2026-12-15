@@ -114,7 +114,10 @@ static int axil_r(uint32_t addr, uint32_t *out) {
 
 #define SCREEN   64
 #define STRIDE   (SCREEN * 4)
-#define FB       ((volatile uint32_t *)0x80100000u)   /* 16 KiB */
+#ifndef FB_ADDR
+#define FB_ADDR  0x80100000u   /* DRAM (cached, non-coherent: expect 1012) */
+#endif
+#define FB       ((volatile uint32_t *)FB_ADDR)   /* 16 KiB; -DFB_ADDR=0x40000000u for the uncached window (expect 1011) */
 #define WORDS    (SCREEN * SCREEN)
 #define SENTINEL 0xDEADBEEFu
 #define COLOR    0xFF336699u

@@ -281,9 +281,22 @@ class GraphicsTL(params: GraphicsParams, beatBytes: Int)(implicit p: Parameters)
       }.elsewhen(PS === 1.U) {
         tl.a.valid := true.B
         tl.a.bits := reqBits
+        // d.ready must assert while issuing: TLTestRAM ties a.ready to
+        // d.ready combinationally, so deasserting it here deadlocks the
+        // A channel (exit 304 vs DRAM, whose buffered ready hid this).
+        // A zero-latency slave can also return D the same cycle A fires;
+        // capture it here (ordered after the a.fire transition so a
+        // same-cycle D wins, going straight to PS3).
+        tl.d.ready := true.B
         when(tl.a.fire) {
           cntTLA := cntTLA + 1.U
           PS := 2.U
+        }
+        when(tl.d.fire) {
+          cntTLD := cntTLD + 1.U
+          bErr := tl.d.bits.denied || tl.d.bits.corrupt
+          bPend := true.B
+          PS := 3.U
         }
       }.elsewhen(PS === 2.U) {
         tl.d.ready := true.B
@@ -324,4 +337,39 @@ trait CanHavePeripheryGraphics { this: BaseSubsystem =>
 
 class WithGraphics(address: BigInt = 0x8000) extends Config((site, here, up) => {
   case GraphicsKey => Some(GraphicsParams(address = address))
+})
+
+// ---- Uncached shared framebuffer window (coherence option #2) ----
+// A TLTestRAM (RegionType.UNCACHED) at 0x40000000 presents the framebuffer
+// as device memory: the CPU's PMA makes accesses uncacheable, so CPU reads
+// always see accelerator writes (no stale L1 lines), at uncached latency.
+// This is the "uncached shared region + ownership protocol" of
+// docs/linux-driver-prototype.md section 7, verified on the real SoC path:
+// graphics_shared_fb_test with FB_ADDR=0x40000000 must return 1011
+// (Variant A fresh), where the DRAM framebuffer returns 1012.
+// NOTE: TLTestRAM is a simulation model ("do not use for synthesis" per
+// rocket-chip); on FPGA the same PMA semantics apply to a DRAM slice
+// presented as an uncached region.
+case object FrameBufferRamKey extends Field[Boolean](false)
+
+trait CanHavePeripheryFrameBuffer { this: BaseSubsystem =>
+  if (p(FrameBufferRamKey)) {
+    val sbus = locateTLBusWrapper(SBUS)
+    val fbDomain = sbus.generateSynchronousDomain("framebuffer_ram")
+    val fb = fbDomain { LazyModule(new TLTestRAM(
+      address = AddressSet(0x40000000L, 0x3FFF),   // 16 KiB: 64x64 RGBA
+      executable = false,
+      beatBytes = 8)) }
+    // TLDelayer breaks the combinational a.ready=d.ready loop through
+    // TLTestRAM (its a.ready is tied to its d.ready, which traces back to
+    // the graphics wrapper's tl.d.ready, asserted only in its wait state:
+    // without the delayer the A channel deadlocks, exit 304).
+    fb.node := sbus.coupleTo("framebuffer_ram") {
+      TLDelayer(0.25) := TLFragmenter(sbus.beatBytes, sbus.blockBytes) := _
+    }
+  }
+}
+
+class WithFrameBufferRam extends Config((site, here, up) => {
+  case FrameBufferRamKey => true
 })

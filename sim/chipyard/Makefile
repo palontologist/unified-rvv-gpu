@@ -90,6 +90,16 @@ gfx-irq-link:
 gfx-irq-run: gfx-irq-link
 	$(GFX_SIM) graphics_irq_test.riscv
 
+# Uncached-window variant (needs CONFIG=chipyard.GraphicsUncachedRocketConfig):
+# framebuffer in TLTestRAM at 0x40000000, expect exit 1011 (both variants fresh)
+GFXU_SIM ?= ../../../chipyard/sims/verilator/simulator-chipyard.harness-chipyard.GraphicsUncachedRocketConfig
+gfxu-link:
+	$(CC) $(CFLAGS) -DFB_ADDR=0x40000000u -nostdlib -nostartfiles -T htif_min.ld crt0.S graphics_shared_fb_test.c -o graphics_shared_fb_uncached.riscv
+	@echo "OK: linked graphics_shared_fb_uncached.riscv"
+
+gfxu-run: gfxu-link
+	$(GFXU_SIM) graphics_shared_fb_uncached.riscv
+
 # Run on the built Chipyard Verilator simulator
 SIM ?= ../../../chipyard/sims/verilator/simulator-chipyard.harness-chipyard.DecodeKvRocketConfig
 run: decode_kv_mmio_test.riscv

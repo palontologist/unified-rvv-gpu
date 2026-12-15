@@ -43,7 +43,7 @@ A mobile-capable unified architecture:
 
 **Hardware tasks**
 - [x] Wrap `rasterizer.sv`, `texture_unit.sv`, `framebuffer_if.sv` behind a standard bus (AXI-Lite control + AXI/TileLink memory). *(AXI4-Lite graphics wrapper `src/graphics_accel_axi.sv` verified in cocotb; TileLink MMIO peripheral exists for decode_kv.)*
-- [x] Add MMIO control/status/IRQ registers. *(decode_kv control/status verified; graphics `IRQ_STATUS` W1C verified. The `irq` output pin itself is not asserted-checked in any test, and no interrupt is delivered to a CPU yet - polling only.)*
+- [x] Add MMIO control/status/IRQ registers. *(decode_kv control/status verified; graphics IRQ verified end-to-end in SoC bare-metal test 2026-12-15: pin -> PLIC src2 -> MEI trap -> claim -> W1C -> pin drop, exit 258.)*
 - [x] Add framebuffer DMA/master or shared-memory port. *(v2 wrapper streams pixels out an AXI4-Lite master at `FB_BASE + y*FB_STRIDE + x*4`; CPU/GPU shared-memory round trip verified in `test/test_graphics_shared_fb.py`. Single outstanding write, no bursts.)*
 - [ ] Integrate display controller + DDR memory controller. *(HDMI parallel-RGB scanout RTL exists in the Artix-7 top; no DDR controller yet. Scan-out still reads the internal framebuffer model, not the shared DRAM buffer.)*
 

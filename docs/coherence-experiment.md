@@ -214,3 +214,43 @@ Recommendation: ship #2 for the platform, keep #5 as the research claim, and
 treat "can the host's hierarchy be extended to accelerator masters?" as a
 selection criterion for the RVV host (Ara/CVA6 already expose invalidation
 ports).
+
+## Update 2026-12-15: uncached window implemented — still stale (L2), IRQ delivered
+
+**Option #2 implemented as an uncached device window.**
+`GraphicsUncachedRocketConfig` adds a TLTestRAM framebuffer at
+0x40000000 (16 KiB, `RegionType.UNCACHED`, behind `TLDelayer` +
+fragmenter on SBUS); the test runs with `-DFB_ADDR=0x40000000u`.
+Two wrapper bugs had to be fixed first, both invisible on the DRAM path:
+TLTestRAM ties `a.ready` to `d.ready` combinationally, so the graphics
+wrapper deadlocked (exit 304: AXI accepted, TL never issued) until it
+asserted `tl.d.ready` while issuing and captures a same-cycle D beat;
+a `TLDelayer` alone does not fix it (its ready path is combinational
+too). DRAM-config regression after the wrapper fix: shared-fb still
+1012, IRQ still passes (below).
+
+**Result: still 1012.** Variant B fresh, Variant A stale — even though
+the generated PMAChecker logic evaluates `cacheable = 0` for
+0x40000000, sentinel stores drain fully before the draw (1M-cycle delay
+inserted), and evicting the probed L1D sets (8 same-set DRAM reads per
+probe line) does not change the verdict (3002 in the discriminator
+build). The stale layer is therefore below L1 — the SiFive L2
+allocates/tracks the window (or the device content itself is ordered
+behind the CPU stores) — so **an uncached PMA window alone does not
+fix coherence on Rocket + SiFive L2**. The driver obligations in
+`linux-driver-prototype.md` section 7 (uncached mapping *plus*
+ownership discipline, MMIO completion, never spin on shared memory)
+remain necessary, and hardware coherence remains a host-selection
+criterion (option #3/#5). Do not claim the uncached window as a
+verified fix.
+
+**IRQ delivery verified end-to-end (was: polling only).**
+`graphics_irq_test.c` on `GraphicsRocketConfig`: draw completes,
+accelerator pin asserts, PLIC pending shows source 2, M-mode external
+trap is taken, claim/complete succeeds, W1C drops the pin —
+exit **258 (0x102)**. Two test bugs were found and fixed on the way:
+the draw wait burned serialized bridge reads (now polls the mirrored
+pin, same pattern as the shared-fb test), and the handler read
+`mcause` into a `uint32_t`, truncating RV64 `0x800000000000000B` to
+`0x0B` so it re-trapped forever without claiming. The trap path itself
+was always working.

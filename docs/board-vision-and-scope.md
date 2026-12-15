@@ -42,7 +42,8 @@ cocotb/iverilog (`docs/decode-kv-verification-results.md`):
 | Submission path | 107-cycle empty round trip, ~57-78 cycles/job flat, 98.4% data-plane share at 16 KiB (`docs/submission-perf-baseline.md`) | Verified |
 | DMA block efficiency | 87.95% utilization with double-buffering — block-level with a modeled response pipeline, **not** SoC-measured | Verified (block) |
 | SoC-level DMA throughput | 2.02 cycles per 16 B beat (7.92 B/cycle) at driver depth 16; 6.02 at depth 1. Floor: 2 cycles/beat from 8 B TL beats | Verified |
-| Coherence | **Measured absent**: device writes reach L2/DRAM, but a CPU holding dirty L1 lines reads its own sentinel values after a `fence` (exit 1012, `docs/coherence-experiment.md`) | Verified (negative) |
+| Coherence | **Measured absent**: device writes reach L2/DRAM, but a CPU holding dirty L1 lines reads its own sentinel values after a `fence` (exit 1012, `docs/coherence-experiment.md`). Uncached TLTestRAM window implemented 2026-12-15: still stale after L1 eviction (stale layer is L2) | Verified (negative) |
+| IRQ delivery | Pin -> PLIC (src 2) -> M-mode trap -> claim/complete -> W1C pin-drop, exit 258 (`graphics_irq_test.c`) | Verified (sim, SoC) |
 | ASIC readiness | Sky130 proof macro: clean 30 ns, borderline 25 ns, fail 20 ns (`docs/openlane-macro-results.md`) | Macro |
 
 ## Tier 1 — Best version of the board (FPGA, buildable next)
@@ -81,7 +82,7 @@ Blockers, in order:
    is fixed and integrity-verified (2.02 cycles/beat at depth 16), but
    the floor is 2 cycles/beat from 8 B TL beats — wider beats/bursts
    needed before any LPDDR bandwidth claim (`docs/capability-matrix.md`).
-3. IRQ exists in RTL but is never delivered to a CPU — polling only.
+3. IRQ delivery verified in bare-metal SoC test (PLIC trap path); Linux-side IRQ handling still pending.
 4. Graphics is not yet integrated into the Chipyard SoC; only
    `decode_kv` is.
 

@@ -45,7 +45,7 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | Submission-path latency | ~70 cyc/job, 107 cyc round trip | Verified (sim) | `docs/submission-perf-baseline.md` |
 | Scalar CPU baseline (same harness) | matadd 8,216 cyc; matmul 11.50 cyc/MAC; dp4a 20.63 cyc/MAC; gemv 18.91 cyc/MAC, all verified | Verified (sim) | `docs/scalar-baseline.md` |
 | SoC-level DMA throughput | steady-state bytes/cycle | **Verified**: 2.02 cyc per 16 B beat = 7.92 B/cyc at driver depth 16 (6.02 at depth 1); floor is 2 cyc/beat from 8 B TL beats | `docs/submission-perf-baseline.md` (2026-12-15 update); multi-outstanding wrapper, integrity PASS at depth 32 |
-| Coherent accelerator port | hardware coherence | **Not implemented, and now measured as absent** | `docs/coherence-experiment.md`: cold CPU read sees GPU pixels; after the CPU dirties those lines and a `fence`, the GPU rewrites them and the CPU still reads its own values |
+| Coherent accelerator port | hardware coherence | **Not implemented, and now measured as absent** | `docs/coherence-experiment.md`: cold CPU read sees GPU pixels; after the CPU dirties those lines and a `fence`, the GPU rewrites them and the CPU still reads its own values. Uncached TLTestRAM window (0x40000000) implemented 2026-12-15: still stale after L1 eviction — L2 allocates below L1 |
 | CPU readback of device memory | usable verification path | Slow: ~1000 cycles per cold access (`nMSHRs = 0` in this core) | same |
 
 ## Control plane / software
@@ -53,7 +53,7 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | Capability | v0.1 target | Status | Evidence |
 | --- | --- | --- | --- |
 | MMIO ABI | versioned 32-bit register block | Verified | `accelerator-mmio-abi.md`; Renode model PASS |
-| IRQ | one completion/error line | Spec (polling only) | - |
+| IRQ | one completion/error line | **Verified (sim, SoC)** | `graphics_irq_test.c` on GraphicsRocketConfig: pin -> PLIC src2 -> MEI trap -> claim -> W1C pin-drop, exit 258 (2026-12-15) |
 | Bare-metal tests | MMIO + DMA + GEMM + KV + ATTN | Verified | `sim/chipyard`, `sim/verilator`, `sim/renode` |
 | Linux UIO driver | see `linux-driver-prototype.md` | Planned | - |
 | Runtime scaffold | Device/Buffer/Kernel | RTL-independent | `tinygpu/` |
@@ -86,7 +86,7 @@ roofline gap. Treat these as models until measured on the FPGA board.
   `decode_kv` is. No bandwidth measurement exists for graphics writeback.
 - No unified RVV core RTL yet (the central gap).
 - No coherent accelerator port; buffers rely on software maintenance.
-- IRQ path is not implemented in the verified test flow (polling only).
+- IRQ path verified end-to-end in the SoC test flow (PLIC trap + claim + W1C, exit 258); Linux-side IRQ handling still pending.
 - ASIC work is a macro proof, not a packaged chip.
 - **SoC DMA is port-width bound**: multi-outstanding delivery is fixed and
   integrity-verified (2.02 cycles/16 B beat at driver depth 16, vs 6.02 at
