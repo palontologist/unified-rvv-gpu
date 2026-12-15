@@ -5,15 +5,16 @@
 \usepackage[utf8]{inputenc}
 \usepackage{hyperref}
 \usepackage{booktabs}
-\title{Fused CPU-GPU Computing on RISC-V: A Unified RVV Architecture for Edge and Embedded Platforms}
-\author{George Karani\\FrontForum Focus\\\texttt{georgekarani44@gmail.com}}
-\date{PARMA-DITAM 2027}
+\title{Fused CPU-GPU Computing on RISC-V: A Unified RVV Architecture for Laptop-Class and Embedded Platforms}
+% Double-blind: author identity belongs in the submission system only.
+\author{Anonymous submission}
+\date{}
 \begin{document}
 \maketitle
 \begin{abstract}
-Discrete GPUs provide high throughput for graphics and machine-learning workloads, but they impose separate instruction sets, memory spaces, and host-device data movement that are increasingly costly for energy-constrained edge and embedded platforms. This paper presents a fused CPU-GPU architecture built on RISC-V and its Vector (RVV) extension, in which general-purpose RISC-V cores equipped with wide vector units replace a discrete graphics processor. By unifying the instruction set, register-file conventions, and memory space, the design removes host-device transfers, simplifies the software stack, and enables fine-grained, energy-aware scheduling across heterogeneous workloads. We describe the microarchitecture, including a Tomasulo-style reorder buffer, per-thread L1 caches, sparsity-aware execution, and 128-bit packed INT8/INT4 vector units, and report on a Verilog prototype (tiny-gpu) targeting an AMD Xilinx Artix-7 FPGA carrier board. Preliminary simulation results demonstrate correct execution of matrix addition, matrix multiplication, and vector DP4A kernels with configurable thread counts. We discuss trade-offs, current limitations, and a roadmap toward cache coherence, branch divergence, and IEEE-754 FP32 support.
+Unified-memory systems (Apple Silicon, AMD Strix Halo, NVIDIA Jetson Thor with CUDA 13 hardware-coherent Unified Virtual Memory) have largely eliminated explicit CPU-GPU copies. What they do not unify is execution: CPU and GPU remain separate processors with separate instruction sets, compilers, driver stacks, and a kernel-launch boundary, while coherence, synchronization, firmware memory partitioning, and (in hybrid laptops) frame copies between integrated and discrete GPUs remain as costs. This paper targets that remaining gap for laptop-class and embedded systems with a fused RISC-V architecture in which vector-capable cores execute scalar control code and data-parallel work under one ISA and one memory model, following the RISC-V Vector (RVV) direction. We are explicit about status: the current Verilog prototype, built on the open tiny-gpu base, implements RV32IM with custom 128-bit vector extensions (16 vector registers) rather than standard RVV; standard RVV (32 architectural vector registers, configurable VLEN) is specified as the target ISA, not claimed as implemented. Integrated in a Chipyard SoC and verified in cycle-accurate simulation (Chipyard/Verilator, Renode, block Verilator, cocotb), a decode accelerator (DMA, INT4 GEMM, paged KV, attention) passes expected-vs-observed tests in three environments, a graphics accelerator writes a shared-memory framebuffer readable by the CPU (661 pixels block-level, 682 in-SoC), the submission path costs 107 cycles round-trip, and --- as a measured negative result --- accelerator writes are non-coherent with the CPU L1. We report cycle counts and limitations, and withdraw throughput/energy advantage claims pending a scalar-CPU baseline on the same kernels. Full text: see paper.md (this file is the OASIcs-template shell for the resubmission; compile with the official Dagstuhl OASIcs class, anonymized).
 \end{abstract}
-\noindent\textbf{Keywords:} RISC-V; RVV; unified CPU-GPU; heterogeneous computing; vector SIMD; open-source hardware; edge AI; energy efficiency.
+\noindent\textbf{Keywords:} RISC-V; RVV; unified CPU-GPU; unified memory; heterogeneous computing; vector SIMD; open-source hardware; laptop-class systems; edge AI.
 
 \section{Introduction}
 See paper.md for full text.
