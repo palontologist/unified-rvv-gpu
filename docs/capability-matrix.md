@@ -44,7 +44,7 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | LPDDR5/5X bandwidth profiles | SKU A/B/C = 68/102/136 GB/s | Spec (modeled) | `docs/edge-llm-decode-spec.md`, `bandwidth-playbook.md` |
 | Submission-path latency | ~70 cyc/job, 107 cyc round trip | Verified (sim) | `docs/submission-perf-baseline.md` |
 | Scalar CPU baseline (same harness) | matadd 8,216 cyc; matmul 11.50 cyc/MAC; dp4a 20.63 cyc/MAC; gemv 18.91 cyc/MAC, all verified | Verified (sim) | `docs/scalar-baseline.md` |
-| SoC-level DMA throughput | steady-state bytes/cycle | **Verified, and limiting**: 6.0 cyc per 16 B beat = 2.67 B/cyc | `docs/submission-perf-baseline.md`; wrapper issues 1 outstanding Get (`DecodeKvPeripheral.scala`) |
+| SoC-level DMA throughput | steady-state bytes/cycle | **Verified**: 2.02 cyc per 16 B beat = 7.92 B/cyc at driver depth 16 (6.02 at depth 1); floor is 2 cyc/beat from 8 B TL beats | `docs/submission-perf-baseline.md` (2026-12-15 update); multi-outstanding wrapper, integrity PASS at depth 32 |
 | Coherent accelerator port | hardware coherence | **Not implemented, and now measured as absent** | `docs/coherence-experiment.md`: cold CPU read sees GPU pixels; after the CPU dirties those lines and a `fence`, the GPU rewrites them and the CPU still reads its own values |
 | CPU readback of device memory | usable verification path | Slow: ~1000 cycles per cold access (`nMSHRs = 0` in this core) | same |
 
@@ -88,10 +88,12 @@ roofline gap. Treat these as models until measured on the FPGA board.
 - No coherent accelerator port; buffers rely on software maintenance.
 - IRQ path is not implemented in the verified test flow (polling only).
 - ASIC work is a macro proof, not a packaged chip.
-- **SoC DMA is latency-bound**: the Chipyard wrapper issues one 16 B Get at a
-  time, so the block-level 87.95% utilization does not transfer. Needs more
-  outstanding requests *and* wider beats/bursts before any LPDDR bandwidth claim
-  is defensible (`docs/submission-perf-baseline.md`).
+- **SoC DMA is port-width bound**: multi-outstanding delivery is fixed and
+  integrity-verified (2.02 cycles/16 B beat at driver depth 16, vs 6.02 at
+  depth 1), but the floor is 2 cycles/beat from 8 B TL beats, so the
+  block-level 87.95% utilization still does not transfer. Wider beats/bursts
+  needed before any LPDDR bandwidth claim is defensible
+  (`docs/submission-perf-baseline.md`, 2026-12-15 update).
 - **Harness UART is silent unless configured correctly** (testchipip SimUART:
   `txen` resets 0, and `div` must be 4344 because the adapter decodes at 868 on a
   100 MHz clock while the SoC runs at 500 MHz). Bring-up tests in

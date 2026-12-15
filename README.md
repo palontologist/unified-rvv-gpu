@@ -20,7 +20,7 @@ This repository collects my design notes, paper draft, and early runtime/codegen
 Work in progress, verified in cycle-accurate simulation (Chipyard/Verilator, Renode, block Verilator, cocotb):
 - `decode_kv` (DMA + INT4 GEMM + paged KV + attention) verified end-to-end in three environments — see `docs/decode-kv-verification-results.md`.
 - Shared-memory framebuffer verified at block and SoC level; cache **non-coherence measured** (exit 1012) — see `docs/coherence-experiment.md`, `docs/memory-model.md`.
-- Submission-path baseline measured (~107 cycles/job round trip; SoC DMA currently single-outstanding at 6.0 cycles/16 B beat) — see `docs/submission-perf-baseline.md`.
+- Submission-path baseline measured (~97 cycles/job round trip; SoC DMA 2.02 cycles/16 B beat at driver depth 16 after the multi-outstanding wrapper fix) — see `docs/submission-perf-baseline.md`.
 - The Python `tinygpu` runtime remains a thin scaffold; RTL verification runs through the `sim/` harnesses.
 - Scoped board/architecture vision (proven vs. spec, blockers, non-goals): `docs/board-vision-and-scope.md`.
 - Architecture and software co-design are evolving (memory coalescing, caching, tiling, and bandwidth-aware scheduling are key priorities for FPGA targets such as Artix-7 + DDR3L).
@@ -43,7 +43,7 @@ Added a batch=1 decode direction (memory/data-movement first): 1.5B–7B INT4, 2
 
 Measured reference: 64KB linear DMA BW util 87.95% (lat=20,out=32, >85% pass); INT4 GEMV keeps up with SKU B (204 MACs/cycle needed @1GHz, 256 lanes); paged-KV INT8 max_err 0.0009; end-to-end 7B INT4 @2k SKU B 23.80 tok/s, 42.02 ms/tok, 1.98 tok/s/W, roofline gap 9.3%; iverilog decode_top RTL sim PASS.
 
-Scope note: the 87.95% figure is **block-level** (`sim/verilator`, modeled 40-stage response pipeline). Measured at SoC level through Chipyard, the submission path costs only ~57-78 cycles per job, but the DMA delivers 6.0 cycles per 16-byte beat (2.67 B/cycle) because the peripheral wrapper keeps one request in flight - so no LPDDR bandwidth number is yet substantiated. See `docs/submission-perf-baseline.md`.
+Scope note: the 87.95% figure is **block-level** (`sim/verilator`, modeled 40-stage response pipeline). Measured at SoC level through Chipyard, the submission path costs only ~60-76 cycles per job and the DMA delivers 2.02 cycles per 16-byte beat (7.92 B/cycle) at driver depth 16 after the multi-outstanding wrapper fix (6.02 at depth 1) - still port-width-bound (8 B TL beats) with idealized SimDRAM latency, so no LPDDR bandwidth number is yet substantiated. See `docs/submission-perf-baseline.md`.
 
 ## Related work
 

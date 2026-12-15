@@ -259,6 +259,22 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
     val cntRespIn = RegInit(0.U(32.W))
     val cntDeliv  = RegInit(0.U(32.W))
 
+    // Last-fires capture (debug only): last 4 A-channel sources and last 4
+    // D-channel sources (index 0 = most recent), plus baseSource readable
+    // at 0xD0. Localizes source-id remapping in the fabric
+    // (fragmenter/xbar) when depth > 1 mis-assembles. Shift-always (not
+    // first-4) so a preceding warmup job does not saturate the capture.
+    val dbgA = RegInit(VecInit(Seq.fill(4)(0.U(8.W))))
+    val dbgD = RegInit(VecInit(Seq.fill(4)(0.U(8.W))))
+    when (tl.a.fire) {
+      dbgA(3) := dbgA(2); dbgA(2) := dbgA(1); dbgA(1) := dbgA(0)
+      dbgA(0) := tl.a.bits.source.asUInt.pad(8)
+    }
+    when (tl.d.fire) {
+      dbgD(3) := dbgD(2); dbgD(2) := dbgD(1); dbgD(1) := dbgD(0)
+      dbgD(0) := tl.d.bits.source.asUInt.pad(8)
+    }
+
     val getSize = log2Ceil(16).U
     val baseSource = edge.Get(0.U, 0.U, getSize)._2.source.asUInt
 
@@ -312,7 +328,11 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
     val donv = RegInit(VecInit(Seq.fill(DMA_MAX_IDS)(false.B)))
     val dond = RegInit(VecInit(Seq.fill(DMA_MAX_IDS)(0.U(128.W))))
 
+    // Last-4 decoded assembly ids (debug): rId at each accepted D beat.
+    val dbgR = RegInit(VecInit(Seq.fill(4)(0.U(8.W))))
     when (rV) {
+      dbgR(3) := dbgR(2); dbgR(2) := dbgR(1); dbgR(1) := dbgR(0)
+      dbgR(0) := rId.pad(8)
       val shifted = (rData.pad(128) << (accn(rId) * beatBits.U))(127, 0)
       val merged = accd(rId) | shifted
       when (accn(rId) === (beatsPerRsp - 1).U) {
@@ -329,7 +349,16 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
     // An id can only be re-issued after its response was delivered and popped below,
     // so rV and deliver can never name the same slot in the same cycle.
     val headId = qids(qhead)
-    val deliver = (qlen =/= 0.U) && donv(headId)
+    // NOTE: deliver is donv(headId) alone, deliberately with NO qlen
+    // nonzero check. FIRRTL rewrites any (qlen nonzero/equal) && b form
+    // (Bool annotation, orR, Mux, dontTouch, a 1-bit qActive flag, and a
+    // registered rspValid all tried) into the 6-bit (qlen & b), which is
+    // wrong when truncated into a 1-bit port/reg. The check is redundant
+    // anyway: donv is set only on assembly completion for an issued ID
+    // and cleared on pop, so donv(head) set implies the queue is
+    // non-empty and the head entry is complete. Depth=1 hid the bug
+    // because qlen==1 made (qlen & b)[0] coincidentally correct.
+    val deliver: Bool = donv(headId)
     impl.io.mem_rsp_valid := deliver
     impl.io.mem_rsp_rdata := dond(headId)
     when (deliver) {
@@ -395,7 +424,26 @@ class DecodeKvTL(params: DecodeKvParams, beatBytes: Int)(implicit p: Parameters)
       0x98 -> Seq(RegField.r(32, (dmaLatency << 16) | (dmaDepth << 8) | qlen)),
       0x9C -> Seq(RegField.r(32, cntIssued)),
       0xA0 -> Seq(RegField.r(32, cntRespIn)),
-      0xA4 -> Seq(RegField.r(32, cntDeliv))
+      0xA4 -> Seq(RegField.r(32, cntDeliv)),
+      // Which assembly slots are marked complete, and where the issue-order queue
+      // and id allocator sit. donvMask != 0 with cntDeliv == 0 means the queue
+      // head never matches a completed slot (id mapping bug); donvMask == 0 with
+      // cntRespIn > 0 means responses were mapped onto the wrong slots.
+      0xA8 -> Seq(RegField.r(32, Cat(donv))),
+      0xAC -> Seq(RegField.r(32, Cat(0.U(12.W), headId, qtail, qhead, nextId))),
+      0xB0 -> Seq(RegField.r(32, dbgA(0))),
+      0xB4 -> Seq(RegField.r(32, dbgA(1))),
+      0xB8 -> Seq(RegField.r(32, dbgA(2))),
+      0xBC -> Seq(RegField.r(32, dbgA(3))),
+      0xC0 -> Seq(RegField.r(32, dbgD(0))),
+      0xC4 -> Seq(RegField.r(32, dbgD(1))),
+      0xC8 -> Seq(RegField.r(32, dbgD(2))),
+      0xCC -> Seq(RegField.r(32, dbgD(3))),
+      0xD0 -> Seq(RegField.r(32, baseSource)),
+      0xD4 -> Seq(RegField.r(32, dbgR(0))),
+      0xD8 -> Seq(RegField.r(32, dbgR(1))),
+      0xDC -> Seq(RegField.r(32, dbgR(2))),
+      0xE0 -> Seq(RegField.r(32, dbgR(3)))
     )
     }
   }

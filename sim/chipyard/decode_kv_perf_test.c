@@ -56,6 +56,15 @@
 #define STATUS_DMA_BUSY   (1u << 1)
 #define STATUS_DMA_DONE   (1u << 2)
 
+/* Driver-set DMA outstanding depth for the T0/T1 measurements. The RTL
+ * register resets to 1 (safe default); the driver programs 16 here.
+ * Measured sweep (1024-beat job): depth1 7182 accel cycles, depth4+ ~2062
+ * (saturates at 2 cycles/beat = one 8B TL beat x2); depth16 also saturates
+ * at injected latency 64. See docs/submission-perf-baseline.md. */
+#ifndef PERF_DEPTH
+#define PERF_DEPTH 16
+#endif
+
 /* Perf gates (see docs/submission-perf-baseline.md). */
 #define GATE_DATA_PLANE_PCT  90u  /* accel_cycles share of job latency at large N */
 #define GATE_SUBMIT_CYCLES   500u /* control-plane overhead per job, cycles       */
@@ -87,6 +96,7 @@ __attribute__((unused)) static const uint32_t sizes[NSIZES] = { 1, 4, 16, 64, 25
 /* Tuning cases (require -DDEPTH= and -DLAT=). */
 #define CASE_TUNE        200   /* measure a 1024-beat job at this depth/latency */
 #define CASE_INTEGRITY   201   /* verify multi-outstanding assembly is correct  */
+#define CASE_DEBUG       202   /* 4-beat distinct-word probe + wrapper counters */
 
 #ifndef DEPTH
 #define DEPTH 1
@@ -437,6 +447,10 @@ int main(void) {
     dma_program(4, 0);
     if (dma_wait(wb, 64, 4) < 0) return 902;
 
+    /* Program the driver DMA depth (RTL resets to 1) and verify it landed. */
+    wr(REG_DMA_DEPTH, PERF_DEPTH);
+    if ((((rd(REG_DMA_CLIENT) >> 8) & 0xFFu)) != (uint32_t)PERF_DEPTH) return 955;
+
     /* read_cost is needed by every measurement to discount poll granularity. */
     {
         uint64_t a = cyc();
@@ -467,6 +481,38 @@ int main(void) {
             default: tag = 70; val = j.accel; break;
             }
             return (int)pack(tag, val);
+        }
+        if (CASE == CASE_DEBUG) {
+            /* Small distinct-word transfer at DEPTH; FIELD 0..3 = probed sum
+             * at scratchpad word FIELD, 4/5/6 = issued/resp/delivered deltas,
+             * 7 = donv mask after completion (expect 0). */
+            tune_apply();
+            uint32_t iss0 = rd(0x9C), rsp0 = rd(0xA0), del0 = rd(0xA4);
+            for (int i = 0; i < 16; i++) src[i] = 0;
+            for (int k = 0; k < 4; k++) src[4 * k] = nibble_enc(k + 1);
+            __asm__ volatile("fence" ::: "memory");
+            uint32_t before = rd(REG_DMA_BYTES);
+            dma_program(4, 0);
+            int w = dma_wait(before, 64, 4);   /* <0: delivery stalled */
+            switch (FIELD) {
+            case 0: case 1: case 2: case 3:
+                return (int)pack(w < 0 ? 85 : 80, (uint64_t)(uint32_t)spad_probe(FIELD));
+            case 4: return (int)pack(81, rd(0x9C) - iss0);
+            case 5: return (int)pack(82, rd(0xA0) - rsp0);
+            case 6: return (int)pack(83, rd(0xA4) - del0);
+            case 7: return (int)pack(84, rd(0xA8) & 0xFFFFu);
+            case 8: return (int)pack(86, rd(0xA8) >> 16);
+            case 9: return (int)pack(87, rd(0xAC));
+            case 18: return (int)pack(88, rd(0xD0));
+            case 19: return (int)pack(89, rd(0xD4));
+            case 20: return (int)pack(89, rd(0xD8));
+            case 21: return (int)pack(89, rd(0xDC));
+            case 22: return (int)pack(89, rd(0xE0));
+            default: {   /* FIELD 10..17: first-fire A/D source captures */
+                uint32_t addr = (FIELD < 14 ? 0xB0u : 0xC0u) + (uint32_t)(FIELD - 10 - (FIELD < 14 ? 0 : 4)) * 4u;
+                return (int)pack(88, rd(addr));
+            }
+            }
         }
         if (CASE == CASE_INTEGRITY) {
             tune_apply();

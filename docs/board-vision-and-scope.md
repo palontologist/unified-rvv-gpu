@@ -41,7 +41,7 @@ cocotb/iverilog (`docs/decode-kv-verification-results.md`):
 | Shared-memory framebuffer | 661 px in cocotb, CRC32 `0x0b613437`, 0 drops/errors; 682 px in the SoC (`docs/memory-model.md`) | Verified |
 | Submission path | 107-cycle empty round trip, ~57-78 cycles/job flat, 98.4% data-plane share at 16 KiB (`docs/submission-perf-baseline.md`) | Verified |
 | DMA block efficiency | 87.95% utilization with double-buffering — block-level with a modeled response pipeline, **not** SoC-measured | Verified (block) |
-| SoC-level DMA throughput | 6.0 cycles per 16 B beat (2.67 B/cycle): the Chipyard wrapper keeps one request in flight | Verified, and limiting |
+| SoC-level DMA throughput | 2.02 cycles per 16 B beat (7.92 B/cycle) at driver depth 16; 6.02 at depth 1. Floor: 2 cycles/beat from 8 B TL beats | Verified |
 | Coherence | **Measured absent**: device writes reach L2/DRAM, but a CPU holding dirty L1 lines reads its own sentinel values after a `fence` (exit 1012, `docs/coherence-experiment.md`) | Verified (negative) |
 | ASIC readiness | Sky130 proof macro: clean 30 ns, borderline 25 ns, fail 20 ns (`docs/openlane-macro-results.md`) | Macro |
 
@@ -77,9 +77,10 @@ Blockers, in order:
 1. No DDR memory controller yet — scan-out still reads an internal
    framebuffer model, so the display path currently has two copies.
    (Proven path exists: the LiteDRAM bridge sketched above.)
-2. SoC DMA is single-outstanding (see Tier 0) — no LPDDR bandwidth
-   claim is defensible until the wrapper issues multiple outstanding
-   bursts (`docs/capability-matrix.md`).
+2. SoC DMA is port-width bound (see Tier 0): multi-outstanding delivery
+   is fixed and integrity-verified (2.02 cycles/beat at depth 16), but
+   the floor is 2 cycles/beat from 8 B TL beats — wider beats/bursts
+   needed before any LPDDR bandwidth claim (`docs/capability-matrix.md`).
 3. IRQ exists in RTL but is never delivered to a CPU — polling only.
 4. Graphics is not yet integrated into the Chipyard SoC; only
    `decode_kv` is.

@@ -257,6 +257,63 @@ answers "how does throughput scale with depth and latency", not "what does the
 board do". The numbers to replace are latency (measure on FPGA) and width (an
 RTL decision).
 
+## Update 2026-12-15: multi-outstanding wrapper fix (after)
+
+The wrapper now issues up to 32 concurrent 16-byte Gets (per-source-id
+assembly, in-order delivery, `DMA_DEPTH`/`DMA_LATENCY` registers at
+0x90/0x94, counters at 0x9C-0xA4, debug captures at 0xA8-0xE0). The perf
+driver programs depth 16 (`PERF_DEPTH` in `decode_kv_perf_test.c`).
+Integrity at depth 32 PASS: 32 beats with distinct first-word sums
+spot-checked in order (1..32, total 528) — no loss/reorder under
+concurrency.
+
+**Root cause of the original stall (found by sweeps + captures):** the
+delivery condition elaborated as `wire deliver = qlen & donv[head]`
+(6-bit) in generated Verilog — FIRRTL rewrites `(qlen != 0) && b` into
+`qlen & b`. Truncated into the 1-bit `mem_rsp_valid` port that is
+`qlen[0] & donv[head]`: delivery stalls whenever the in-flight count is
+even. Depth 1 (qlen==1) hid it completely. Bool annotation, `orR`,
+`Mux`, `dontTouch`, a registered flag, and a registered valid were all
+rewritten the same way. The fix removes the redundant count check:
+`deliver = donv(headId)` alone (donv is set only for issued IDs and
+cleared on pop, so a set head bit implies a non-empty queue).
+
+Depth sweep, 1024-beat job, accel cycles (best of 3, this harness):
+
+| Depth | Latency 0 | Latency 32 | Latency 64 |
+|---:|---:|---:|---:|
+| 1 | 7,182 | - | - |
+| 4 | 2,063 | - | - |
+| 8 | 2,062 | 2,094 | - |
+| 16 | 2,061 | 2,095 | 2,373 |
+| 32 | 2,063 | 2,097 | 2,373 |
+
+Saturation at depth 4: the floor is now 2 cycles/beat (two 8-byte TL
+beats per 16-byte Get at one beat/cycle), not queue depth.
+
+Full baseline re-run at driver depth 16 (2026-12-15):
+
+| Beats | CPU | Accel | Stall | Polls | Overhead | Cyc/beat | Data-plane |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 88 | 7 | 6 | 0 | 59 | 88.0 | 8.0% |
+| 4 | 108 | 13 | 9 | 1 | 73 | 27.0 | 12.0% |
+| 16 | 124 | 39 | 23 | 2 | 63 | 7.8 | 31.5% |
+| 64 | 234 | 136 | 71 | 8 | 76 | 3.7 | 58.1% |
+| 256 | 610 | 521 | 263 | 30 | 67 | 2.4 | 85.4% |
+| 1024 | 2,146 | 2,064 | 1,041 | 121 | 60 | 2.1 | 96.2% |
+
+T0 after: read 11, write_issue 12, write+readback 24, program 61,
+empty round trip 97 (unchanged within noise). 1024-beat accel
+reproduces exactly (2064 = 2064 on re-run).
+
+Before -> after (1024 beats): accel 6,168 -> 2,064 cycles (2.9x);
+CPU window 6,266 -> 2,146 cycles; steady state 6.02 -> 2.02
+cycles/beat (2.67 -> 7.92 B/cycle). Submission overhead unchanged
+(~60-76 cycles flat) — as expected, since it never depended on depth.
+Findings 3 and 5 above are superseded by this update; Finding 4
+(width, not depth, is the LPDDR-scale requirement) stands, now with
+the port-width floor measured instead of inferred.
+
 ## Next steps
 
 1. Make the SoC DMA path bandwidth-representative, then re-measure: multiple
