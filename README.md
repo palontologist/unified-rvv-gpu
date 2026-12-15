@@ -17,8 +17,12 @@ This repository collects my design notes, paper draft, and early runtime/codegen
 
 ## Status
 
-Early-stage / work in progress:
-- Runtime and codegen are scaffolds; simulator launch/copy paths need to be wired to a real RTL harness or functional ISA simulator.
+Work in progress, verified in cycle-accurate simulation (Chipyard/Verilator, Renode, block Verilator, cocotb):
+- `decode_kv` (DMA + INT4 GEMM + paged KV + attention) verified end-to-end in three environments — see `docs/decode-kv-verification-results.md`.
+- Shared-memory framebuffer verified at block and SoC level; cache **non-coherence measured** (exit 1012) — see `docs/coherence-experiment.md`, `docs/memory-model.md`.
+- Submission-path baseline measured (~107 cycles/job round trip; SoC DMA currently single-outstanding at 6.0 cycles/16 B beat) — see `docs/submission-perf-baseline.md`.
+- The Python `tinygpu` runtime remains a thin scaffold; RTL verification runs through the `sim/` harnesses.
+- Scoped board/architecture vision (proven vs. spec, blockers, non-goals): `docs/board-vision-and-scope.md`.
 - Architecture and software co-design are evolving (memory coalescing, caching, tiling, and bandwidth-aware scheduling are key priorities for FPGA targets such as Artix-7 + DDR3L).
 
 ## Quick start (scaffold)
