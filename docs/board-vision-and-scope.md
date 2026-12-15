@@ -62,10 +62,21 @@ Phase 1 MVP from `docs/mobile-soc-roadmap.md`:
 - Acceptance: deterministic render + measured speedup over the
   software-only path for at least one demo kernel.
 
+DDR bridge sketch (reference: open486 on the same Arty A7-100T,
+`docs/open486-litedram-reference.md`): LiteDRAM DDR3L controller/PHY
+(read-levelled by own init, no soft CPU; BSD-2) behind a bridge with
+L2/write-combining and a dedicated display read port. Three master
+classes with distinct QoS: CPU (latency-sensitive), accelerator DMA
+(throughput), display scan-out (deadline — must never underflow).
+open486 partitions 16 MB of its DDR3L as separate VRAM; this design's
+acceptance test is stricter: scan-out reads the *shared* framebuffer
+buffer directly (D1), one copy.
+
 Blockers, in order:
 
 1. No DDR memory controller yet — scan-out still reads an internal
    framebuffer model, so the display path currently has two copies.
+   (Proven path exists: the LiteDRAM bridge sketched above.)
 2. SoC DMA is single-outstanding (see Tier 0) — no LPDDR bandwidth
    claim is defensible until the wrapper issues multiple outstanding
    bursts (`docs/capability-matrix.md`).
