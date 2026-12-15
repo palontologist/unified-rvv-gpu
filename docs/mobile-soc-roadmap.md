@@ -51,6 +51,7 @@ A mobile-capable unified architecture:
 - [x] Bare-metal test: write MMIO, launch draw, poll IRQ/done. *(decode_kv: MMIO + DMA + GEMM + KV + ATTN verified on Chipyard/Verilator, block harness and Renode; graphics ABI verified in Renode and now against the real RTL in cocotb.)*
 - [ ] Linux UIO prototype: userspace submits command buffers.
 - [ ] Benchmark: software render vs accelerator render.
+- [x] Scalar CPU baseline for compute kernels (matadd/matmul/dp4a/gemv) on the Chipyard harness, best-of-3 `mcycle` with expected-vs-observed verification. *(`docs/scalar-baseline.md`; end-to-end accelerator runs of the identical kernels still pending.)*
 
 ## Phase 2 — Linux graphics/compute prototype
 

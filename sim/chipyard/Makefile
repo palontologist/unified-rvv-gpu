@@ -53,6 +53,20 @@ perf-one:
 perf-baseline:
 	./run_perf_baseline.sh
 
+# Scalar CPU baseline (no accelerator): matadd/matmul/dp4a/gemv on the Rocket
+# host, best-of-3 mcycle. CASE 0..3, FIELD 0=cycles 1=checksum 2=verify.
+scalar-link:
+	$(CC) $(CFLAGS_PERF) -nostdlib -nostartfiles -T htif_min.ld crt0.S scalar_baseline_test.c -o scalar_baseline_test.riscv
+	@echo "OK: linked scalar_baseline_test.riscv ($(ARCH_PERF))"
+
+scalar-one:
+	$(CC) $(CFLAGS_PERF) -DCASE=$(CASE) -DFIELD=$(FIELD) -nostdlib -nostartfiles \
+	  -T htif_min.ld crt0.S scalar_baseline_test.c -o /tmp/scalar_baseline_$(CASE)_$(FIELD).riscv
+	$(SIM) /tmp/scalar_baseline_$(CASE)_$(FIELD).riscv
+
+scalar-baseline:
+	./run_scalar_baseline.sh
+
 # One-line summary over the now-fixed SimUART (~105 s wall: 115200 baud costs
 # roughly 2 s of wall time per character).
 perf-summary:

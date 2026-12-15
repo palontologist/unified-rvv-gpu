@@ -43,6 +43,7 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | Unified DRAM (CPU + DMA) | single address space | Verified (sim) | `sim/chipyard`, `sim/renode` |
 | LPDDR5/5X bandwidth profiles | SKU A/B/C = 68/102/136 GB/s | Spec (modeled) | `docs/edge-llm-decode-spec.md`, `bandwidth-playbook.md` |
 | Submission-path latency | ~70 cyc/job, 107 cyc round trip | Verified (sim) | `docs/submission-perf-baseline.md` |
+| Scalar CPU baseline (same harness) | matadd 8,216 cyc; matmul 11.50 cyc/MAC; dp4a 20.63 cyc/MAC; gemv 18.91 cyc/MAC, all verified | Verified (sim) | `docs/scalar-baseline.md` |
 | SoC-level DMA throughput | steady-state bytes/cycle | **Verified, and limiting**: 6.0 cyc per 16 B beat = 2.67 B/cyc | `docs/submission-perf-baseline.md`; wrapper issues 1 outstanding Get (`DecodeKvPeripheral.scala`) |
 | Coherent accelerator port | hardware coherence | **Not implemented, and now measured as absent** | `docs/coherence-experiment.md`: cold CPU read sees GPU pixels; after the CPU dirties those lines and a `fence`, the GPU rewrites them and the CPU still reads its own values |
 | CPU readback of device memory | usable verification path | Slow: ~1000 cycles per cold access (`nMSHRs = 0` in this core) | same |
