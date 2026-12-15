@@ -9,7 +9,7 @@ import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.interrupts.{IntSourceNode, IntSourcePortSimple}
 import freechips.rocketchip.prci._
 import freechips.rocketchip.regmapper._
-import freechips.rocketchip.subsystem.{BaseSubsystem, PBUS, SBUS}
+import freechips.rocketchip.subsystem.{BaseSubsystem, MBUS, PBUS, SBUS}
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util._
 import org.chipsalliance.cde.config.{Config, Field, Parameters}
@@ -354,8 +354,14 @@ case object FrameBufferRamKey extends Field[Boolean](false)
 
 trait CanHavePeripheryFrameBuffer { this: BaseSubsystem =>
   if (p(FrameBufferRamKey)) {
-    val sbus = locateTLBusWrapper(SBUS)
-    val fbDomain = sbus.generateSynchronousDomain("framebuffer_ram")
+    // On MBUS (below the InclusiveCache), NOT SBUS: all framebuffer traffic
+    // (CPU loads/stores and graphics PutFulls) funnels through the L2, whose
+    // directory probes L1 on device writes -- the open486 "blitter through
+    // the bridge" pattern. On SBUS the graphics writes bypassed the L2
+    // entirely and Variant A stayed stale (1012) even with an UNCACHED
+    // region, L1 eviction, and L2 Invalidate64.
+    val mbus = locateTLBusWrapper(MBUS)
+    val fbDomain = mbus.generateSynchronousDomain("framebuffer_ram")
     val fb = fbDomain { LazyModule(new TLTestRAM(
       address = AddressSet(0x40000000L, 0x3FFF),   // 16 KiB: 64x64 RGBA
       executable = false,
@@ -364,8 +370,8 @@ trait CanHavePeripheryFrameBuffer { this: BaseSubsystem =>
     // TLTestRAM (its a.ready is tied to its d.ready, which traces back to
     // the graphics wrapper's tl.d.ready, asserted only in its wait state:
     // without the delayer the A channel deadlocks, exit 304).
-    fb.node := sbus.coupleTo("framebuffer_ram") {
-      TLDelayer(0.25) := TLFragmenter(sbus.beatBytes, sbus.blockBytes) := _
+    fb.node := mbus.coupleTo("framebuffer_ram") {
+      TLDelayer(0.25) := TLFragmenter(mbus.beatBytes, mbus.blockBytes) := _
     }
   }
 }

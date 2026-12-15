@@ -244,6 +244,29 @@ remain necessary, and hardware coherence remains a host-selection
 criterion (option #3/#5). Do not claim the uncached window as a
 verified fix.
 
+**Update later same day: through-L2 placement also stale.**
+Moving the TLTestRAM from SBUS to MBUS (below the InclusiveCache, so
+CPU *and* graphics traffic funnel through the L2 — the open486
+"blitter through the bridge" pattern) still returns 1012. Timing probe
+(`probe_cacheable.c`, 1000 reads of one address): FB window now
+4,045 cycles ≈ DRAM L1-hit 4,043 (MMIO control 14,048; on SBUS the FB
+was 9,459), confirming the InclusiveCache `managerFn` rewrite
+(`regionType >= UNCACHED -> CACHED`, `supportsAcquireB = xfer` for all
+downstream managers) makes the tile side treat the window as
+cacheable and L1/L2 allocate it — yet graphics PutFulls through the
+L2 still do not make CPU reads fresh (MSHR probe/merge handling for a
+non-caching client's Put, or putbuffer/probeack merge ordering, does
+not invalidate as required; not fully isolated). open486 avoids this
+class entirely: its bridge L2 is write-through/no-allocate *over PC
+RAM only* (framebuffer bit excluded from allocation), blitter writes
+serialize through the same in-order FIFO, and the FB window is marked
+uncached in L1 (`mt_uc`). The Rocket-side equivalents that remain:
+(1) wrapper MMIO readback window (bypass CPU caches for readback —
+decisive by construction), (2) InclusiveCache Put/probe debug
+(waveform/counters, high cost), (3) Ara/CVA6 host with invalidation
+filter. Recommendation stands: driver ownership protocol mandatory;
+do not claim the uncached window or through-L2 placement as a fix.
+
 **IRQ delivery verified end-to-end (was: polling only).**
 `graphics_irq_test.c` on `GraphicsRocketConfig`: draw completes,
 accelerator pin asserts, PLIC pending shows source 2, M-mode external
