@@ -31,6 +31,7 @@ harness, Renode) - **Macro** (ASIC proof macro, not signoff).
 | AXI4-Lite accel wrapper | reg map + IRQ + reset | Verified (sim) | `test/test_graphics_accel_axi.py` PASS (tiny-gpu) |
 | **Shared-memory framebuffer** | GPU writes RGBA to CPU-addressable DRAM | **Verified (sim)** | `test/test_graphics_shared_fb.py`: CPU pre-fills sentinel, GPU renders 661 px to `FB_BASE`, CPU reads back + CRC32 `0x0b613437`; `FB_WRITES` matched the memory model, 0 drops, 0 bus errors, no duplicate pixels |
 | HDMI scanout | 640x480@60 RGB888 | RTL (FPGA top) | `fpga/top_artix7.sv`, XDC pins |
+| Scanout reader (single-copy) | Sequential TL Gets from FB base+stride, count+checksum | **Verified (sim, SoC)** | `graphics_scanout_test.c` PASS on GraphicsRocketConfig + GraphicsUncachedRocketConfig (2026-12-16): CPU-pattern row and graphics bbox checksums match direct reads |
 | Programmable shaders | RVV vector path | Spec | - |
 
 ## Memory / bandwidth

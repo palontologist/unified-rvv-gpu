@@ -57,7 +57,7 @@ latency hiding, not raw ALU.
 
 | # | Milestone | Acceptance | Blockers |
 | --- | --- | --- | --- |
-| D1 | Scan-out reads the shared DRAM framebuffer (single copy) | CPU-written pixel appears on HDMI without a second framebuffer | FPGA has no DDR controller yet (board decision) |
+| D1 | Scan-out reads the shared DRAM framebuffer (single copy) | CPU-written pixel appears in the scanout stream without a second framebuffer | **Sim-verified 2026-12-16** (`graphics_scanout_test.c` PASS both configs: CPU-pattern row + graphics bbox checksums match direct reads). FPGA DDR controller + HDMI timing still pending (board) |
 | D2 | Display controller at 1080p | stable output at 148.5 MHz pixel clock | timing closure on Artix-7-2 |
 | D3 | Coherent accelerator master | CPU reads fresh GPU pixels without maintenance | RVV host with extensible hierarchy |
 | D4 | RVV pixel kernels | triangle fill + flat shading in RVV, measured | wide RVV host |

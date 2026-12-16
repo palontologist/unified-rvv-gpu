@@ -75,9 +75,10 @@ buffer directly (D1), one copy.
 
 Blockers, in order:
 
-1. No DDR memory controller yet — scan-out still reads an internal
-   framebuffer model, so the display path currently has two copies.
-   (Proven path exists: the LiteDRAM bridge sketched above.)
+1. No DDR memory controller on the FPGA top yet — there scan-out still
+   reads an internal framebuffer model (two copies). The single-copy
+   scanout path is sim-verified (`graphics_scanout_test.c`, both configs
+   PASS); the LiteDRAM bridge sketched above is the board-phase path.
 2. SoC DMA is port-width bound (see Tier 0): multi-outstanding delivery
    is fixed and integrity-verified (2.02 cycles/beat at depth 16), but
    the floor is 2 cycles/beat from 8 B TL beats — wider beats/bursts

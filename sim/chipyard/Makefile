@@ -100,6 +100,22 @@ gfxu-link:
 gfxu-run: gfxu-link
 	$(GFXU_SIM) graphics_shared_fb_uncached.riscv
 
+# D1 scanout proof: scanout peripheral reads the shared framebuffer
+# (DRAM config, and uncached config with -DFB_ADDR=0x40000000u)
+gfx-scan-link:
+	$(CC) $(CFLAGS) -nostdlib -nostartfiles -T htif_min.ld crt0.S graphics_scanout_test.c -o graphics_scanout_test.riscv
+	@echo "OK: linked graphics_scanout_test.riscv"
+
+gfx-scan-run: gfx-scan-link
+	$(GFX_SIM) graphics_scanout_test.riscv
+
+gfx-scanu-link:
+	$(CC) $(CFLAGS) -DFB_ADDR=0x40000000u -nostdlib -nostartfiles -T htif_min.ld crt0.S graphics_scanout_test.c -o graphics_scanout_uncached.riscv
+	@echo "OK: linked graphics_scanout_uncached.riscv"
+
+gfx-scanu-run: gfx-scanu-link
+	$(GFXU_SIM) graphics_scanout_uncached.riscv
+
 # Run on the built Chipyard Verilator simulator
 SIM ?= ../../../chipyard/sims/verilator/simulator-chipyard.harness-chipyard.DecodeKvRocketConfig
 run: decode_kv_mmio_test.riscv
