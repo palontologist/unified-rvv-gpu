@@ -33,8 +33,9 @@ clint: IRQControllers.CoreLevelInterruptor  @ sysbus 0x2000000
 
 plic: IRQControllers.PlatformLevelInterruptController @ sysbus 0xc000000
     0 -> e51@11
+    1 -> e51@9
     numberOfSources: 53
-    numberOfContexts: 1
+    numberOfContexts: 2
     prioritiesEnabled : false
 
 uart0: UART.SiFive_UART @ sysbus 0x10010000

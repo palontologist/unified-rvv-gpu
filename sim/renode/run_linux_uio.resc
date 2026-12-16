@@ -23,7 +23,7 @@ showAnalyzer uart0
 macro reset
 """
     sysbus LoadELF $fw
-    sysbus LoadFdt $dtb 0x83000000 "console=ttyS0,115200 earlycon loglevel=8 ignore_loglevel mem=256M@0x80000000 uio_pdrv_genirq.of_id=generic-uio"
+    sysbus LoadFdt $dtb 0x83000000 "console=ttySIF0,115200 earlycon loglevel=8 ignore_loglevel mem=256M@0x80000000 uio_pdrv_genirq.of_id=generic-uio"
     e51 SetRegister 11 0x83000000
 """
 runMacro $reset

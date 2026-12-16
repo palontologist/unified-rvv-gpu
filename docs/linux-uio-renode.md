@@ -6,7 +6,8 @@
   Unleashed demo (BBL + DTB from dl.antmicro.com) boots Linux 4.15 to a
   buildroot login in Renode (`sifive-fu540.repl`), in seconds of wall time.
 - **Custom kernel pipeline**: Linux 6.12 defconfig + `CONFIG_UIO=y`,
-  `CONFIG_UIO_PDRV_GENIRQ=y` built-in, `CONFIG_MODULES` off, embedded
+  `CONFIG_UIO_PDRV_GENIRQ=y`, `CONFIG_RISCV_SBI_V01=y` (Timer fix 4 below)
+  built-in, `CONFIG_MODULES` off, embedded
   initramfs (spec file: `/init` = static PID-1 wrapper,
   `/uio_hello` = static `sw/linux/uio/uio_hello.c`, `/dev/console` node).
   Kernel `Image` (30 MB) + DTB built with the nix musl cross toolchain.
@@ -25,54 +26,60 @@
   raises PLIC source 10 via the `machine['sysbus.plic'].OnGPIO` pattern
   (Renode issue #510; Python peripherals have no REPL IRQ objects).
 
-## Blocker (precise)
+## Resolution: Linux UIO run PASSES (2026-12-16)
 
-Custom BBL+kernel boots into BBL, passes its DTB scans (CLINT, hart
-filter), releases secondary harts, and those harts fault
-(`Illegal instruction at PC=0x0` / `0x82000004`) without acknowledging;
-the boot hart then spins in BBL's release/ack wait — no kernel banner
-ever reaches the UART. The demo BBL+kernel pair does not have this
-problem, so the difference is in the modern riscv-pk secondary-release
-path interacting with Renode's CLINT/MSIP model (or our DTB's hart
-description vs. the repl's five CPUs).
+The 5-hart boot wedged in BBL secondary-hart release. The single-hart
+variant (below) boots Linux 6.12 all the way to userspace: PID-1 execs
+`/uio_hello /dev/uio0 0x8F000000`, which maps the device, programs a
+triangle through the wrapper bridge, STARTs the model rasterizer
+(210 pixels into the reserved framebuffer), takes the PLIC interrupt
+on the blocking UIO read, acks, verifies the pin cleared, and prints
+`RESULT: PASS` (PID-1 reports `INIT_RESULT exit=0`). Verified with
+the committed `sim/renode/run_linux_uio.resc` unchanged.
 
-### Single-hart variant (2026-12-16, attempted)
+Getting there required six fixes, each found by bisecting a silent
+or wedged boot (all in the local kernel tree / repl / model, recipe
+here so they can be reproduced):
 
-Built `sim/renode/sifive-fu540-1hart.repl` (stock FU540 minus
-u54_1..4; CLINT `numberOfTargets: 1`, PLIC `numberOfContexts: 1`,
-hart0 M-context only, matching stock wiring) and a matching 1-CPU
-DTB. The DTB needed, beyond the patches above: cpu1–4 nodes stripped
-(including `cpu-map` core1–4 entries and PLIC/CLINT
-`interrupts-extended` references — dtc `phandle_references` errors
-otherwise) and cpu0 promoted: the stock DTSI has
-`status = "disabled"` and no `mmu-type`, so BBL's hart filter masked
-hart0 and it spun in `boot_other_hart` (`wfi` + `div zero,zero,zero`
-at BBL+0x312). Setting cpu0 `status = "okay"` +
-`mmu-type = "riscv,sv39"` unmasked it.
-
-Two Renode gotchas found on the way:
-- `PrivilegedArchitecture.Priv1_13` does not exist in Renode 1.16
-  (valid: `Priv1_09`..`Priv1_12`, `PrivUnratified`) — the CPU failed
-  to construct at all. The 1-hart repl uses `Priv1_12`.
-- `earlycon=sbi` can never work under BBL (riscv-pk is not SBI); use
-  plain `earlycon`, which drives the SiFive UART directly from the
-  DTB node. The committed `run_linux_uio.resc` bootargs use
-  `console=ttyS0,115200 earlycon loglevel=8 ignore_loglevel ...`.
-
-Result: the 6.12 kernel now prints its banner and runs early init
-(`earlycon: sifive0 at MMIO 0x10010000`, through to ~0.0038 s virtual:
-sched_clock, delay calibration, mount-cache), then idle-waits in
-`arch_cpu_idle` before initcalls run — no `/init`, no UIO probe yet.
-The log shows `Timer extension is not available in SBI v0.1` ×3:
-BBL's legacy SBI has no TIME extension, so the kernel's timer path
-likely never gets a tick. Next debug steps:
-1. Give the kernel a CLINT/ACLINT timer it can drive directly
-   (check which timer driver 6.12 picks under BBL: `aclint` node in
-   the DTB vs. SBI), or switch firmware to OpenSBI `fw_payload`
-   loaded via a correctly-linked ELF (OpenSBI's default VMA-0 link
-   is the blocker there).
-2. Sample PC repeatedly with `start` (not `resume` — not a Renode
-   command) to confirm the wedge site once the timer fires.
+1. **DTB hart description (BBL hart filter)**: stock DTSI has cpu0
+   `status = "disabled"`, no `mmu-type`; BBL masked hart0 and it
+   spun in `boot_other_hart` (`wfi`/`div zero,zero,zero` at
+   BBL+0x312). Set cpu0 `status = "okay"`, `mmu-type = "riscv,sv39"`.
+   For the 1-CPU DTB, cpu1–4 nodes plus their `cpu-map` core1–4 and
+   PLIC/CLINT `interrupts-extended` references must go (dtc
+   `phandle_references`).
+2. **Renode priv version**: `PrivilegedArchitecture.Priv1_13` does
+   not exist in Renode 1.16 (valid: `Priv1_09`..`Priv1_12`) — the CPU
+   silently failed to construct. The 1-hart repl uses `Priv1_12`.
+3. **Console naming**: `earlycon=sbi` can never work under BBL
+   (riscv-pk is legacy SBI, not SBI); plain `earlycon` drives the
+   SiFive UART from the DTB. The UART registers as `ttySIF0`, not
+   `ttyS0` — with the wrong name PID-1 gets no stdio (kernel logs
+   still flow via bootconsole, which made this misleading).
+4. **Legacy SBI timer**: with `CONFIG_RISCV_SBI_V01` unset (defconfig
+   default), `sbi_set_timer()` compiles to a warn-only stub, the
+   kernel never gets a tick, and boot wedges in `arch_cpu_idle`
+   pre-initcall. `CONFIG_RISCV_SBI_V01=y` makes set_timer/IPI/rfence
+   use legacy ecalls BBL implements. (The MMIO ACLINT alternative,
+   `CONFIG_CLINT_TIMER`, exists but its clockevent rating 100 loses
+   to timer-riscv's 400 — the stub would still win. Not used.)
+5. **PLIC S-context for hart0**: the 1-hart repl originally wired
+   only hart0's M-context (`0 -> e51@11`, contexts=1). The S-mode
+   kernel never received UART THRE interrupts, so userspace TX
+   stalled in the tty buffer while printk (polling) worked. Fix:
+   contexts=2 with `1 -> e51@9`, and DTB PLIC
+   `interrupts-extended = <&cpu0_intc 0xffffffff>, <&cpu0_intc 9>`
+   (stock FU540 DTB lists only the M entry since e51 is M-only
+   hardware; Renode's RiscV64 e51 has S-mode).
+6. **Userspace plumbing**: embedded-initramfs boot skips
+   `prepare_namespace()`, so devtmpfs is never mounted and
+   `/dev/uio0` does not exist; PID-1 (`init_main.c`) now mounts
+   devtmpfs on /dev itself. Model fixes in `graphics_linux.py`:
+   preset inner VERSION=2, assign `inner["irq_en"]` on IRQ_EN writes
+   (was checked but never set — IRQ never fired), and IronPython
+   type hygiene (`long()` coercion + positive masks instead of `~`;
+   `int()` + `WriteDoubleWord` for bus writes — bytearray/BigInteger
+   args overflow .NET conversion and crash emulation).
 
 ## Files
 
@@ -91,9 +98,8 @@ likely never gets a tick. Next debug steps:
 
 ## Not yet done
 
-- Guest execution of `uio_hello` against `/dev/uio0` (blocked above:
-  kernel idle-waits pre-initcall, likely no timer tick under legacy
-  BBL SBI).
+- (Done) Guest execution of `uio_hello` against `/dev/uio0`: PASS,
+  see Resolution above.
 - UART command injection from Renode monitor is not available for
   SiFive_UART (`SendString`/`FeedByte` are not methods); the initramfs
   PID-1 approach sidesteps interactive input entirely and is the
