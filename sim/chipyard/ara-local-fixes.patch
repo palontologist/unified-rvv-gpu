@@ -1,0 +1,53 @@
+# Local fixes to build Ara (V4096Ara2LaneRocketConfig) in Chipyard with Verilator 5.040.
+# Apply inside the respective repos:
+#   1) generators/ara/ara (pulp-platform/ara checkout): simd_mul.sv hunk
+#   2) generators/ara (chipyard gadget): ara_files.f hunk
+
+diff --git a/hardware/src/lane/simd_mul.sv b/hardware/src/lane/simd_mul.sv
+index d5ce94de..80e065b7 100644
+--- a/hardware/src/lane/simd_mul.sv
++++ b/hardware/src/lane/simd_mul.sv
+@@ -162,6 +162,7 @@ module simd_mul import ara_pkg::*; import rvv_pkg::*; #(
+     end : gen_mul
+ 
+     always_comb begin : p_mul
++      r = '0;
+       // Default assignment
+       result_o = '0;
+ 
+@@ -204,6 +205,7 @@ module simd_mul import ara_pkg::*; import rvv_pkg::*; #(
+     end: gen_mul
+ 
+     always_comb begin : p_mul
++      r = '0;
+       unique case (op)
+         // Single-Width integer multiply instructions
+         VMUL: for (int l = 0; l < 2; l++) result_o[32*l +: 32] = mul_res.w64[l][31:0];
+@@ -241,6 +243,7 @@ module simd_mul import ara_pkg::*; import rvv_pkg::*; #(
+     end : gen_mul
+ 
+     always_comb begin : p_mul
++      r = '0;
+       unique case (op)
+         // Single-Width integer multiply instructions
+         VMUL: for (int l = 0; l < 4; l++) result_o[16*l +: 16] = mul_res.w32[l][15:0];
+@@ -278,6 +281,7 @@ module simd_mul import ara_pkg::*; import rvv_pkg::*; #(
+     end : gen_mul
+ 
+     always_comb begin : p_mul
++      r = '0;
+       unique case (op)
+         // Single-Width integer multiply instructions
+         VMUL: for (int l = 0; l < 8; l++) result_o[8*l +: 8] = mul_res.w16[l][7:0];
+diff --git a/ara_files.f b/ara_files.f
+index b35fb45..7e9da75 100644
+--- a/ara_files.f
++++ b/ara_files.f
+@@ -4,7 +4,6 @@ hardware/deps/tech_cells_generic/src/rtl/tc_clk.sv
+ hardware/deps/tech_cells_generic/src/deprecated/cluster_pwr_cells.sv
+ hardware/deps/tech_cells_generic/src/deprecated/generic_memory.sv
+ hardware/deps/tech_cells_generic/src/deprecated/generic_rom.sv
+-hardware/deps/tech_cells_generic/src/deprecated/pad_functional.sv
+ hardware/deps/tech_cells_generic/src/deprecated/pulp_buffer.sv
+ hardware/deps/tech_cells_generic/src/deprecated/pulp_pwr_cells.sv
+ hardware/deps/tech_cells_generic/src/tc_pwr.sv

@@ -2,6 +2,7 @@
 
 Status: scoping note (v0.1). Companion to `docs/capability-matrix.md`
 (status legend: **Spec** / **RTL** / **Verified** / **Macro**),
+`docs/verification-methodology.md`,
 `docs/mobile-soc-roadmap.md`, `docs/display-and-vector-path.md`,
 `docs/memory-model.md`, `docs/edge-llm-decode-spec.md`, and
 `docs/memory-coordination-engine.md`.
@@ -83,9 +84,27 @@ Blockers, in order:
    is fixed and integrity-verified (2.02 cycles/beat at depth 16), but
    the floor is 2 cycles/beat from 8 B TL beats — wider beats/bursts
    needed before any LPDDR bandwidth claim (`docs/capability-matrix.md`).
-3. IRQ delivery verified in bare-metal SoC test (PLIC trap path); Linux-side IRQ handling still pending.
+3. IRQ delivery verified in bare-metal SoC test (PLIC trap path) and the
+   Linux UIO IRQ path PASSes in the Renode guest (`docs/linux-uio-renode.md`);
+   real-hardware IRQ handling still pending.
 4. Graphics is not yet integrated into the Chipyard SoC; only
    `decode_kv` is.
+5. RTL source-of-truth duplication: `examples/rtl/` snapshots, tiny-gpu
+   `src/`, and Chipyard-tree copies are kept in sync by hand. Pick one
+   canonical source (with generation/sync as a check, not a copy-paste)
+   before the matrix/vector tiles grow — mirrors drift the same way
+   docs did (see `docs/verification-methodology.md` principle 5).
+
+**Silicon testbed (parallel track, added 2026-12-16).** Do not wait for
+the FPGA board to get a real RVA23 host: track SpacemiT K3 (first
+mass-produced RVA23 silicon per Xu/Jenkins, RISC-V Summit Europe 2026)
+and SpacemiT V100 (integrates six Kunminghu-V2 cores per XiangShan
+tape-out docs). Purpose: run the Stage-1 Linux UIO driver and RVV
+kernels on real RVA23 silicon (mainline kernel + hwprobe), and collect
+the silicon cycle numbers the paper currently lacks. The Renode/BBL
+custom-kernel path is parked, not a dependency (`docs/linux-uio-renode.md`).
+KMH-lineage silicon also doubles as a reference for the Tier 2 core
+shape (below). Availability/pricing of dev boards: watch, not assumed.
 
 ## Tier 2 — Best version of the architecture (laptop-class SoC)
 
@@ -93,7 +112,17 @@ Long-term target (profiles in `docs/capability-matrix.md`):
 
 - **Cores:** small RV64GCV application cores (VLEN 128-256), wider
   RVV/vector tile (VLEN 512+, 8-16 lanes) for graphics/ML
-  (`docs/display-and-vector-path.md`).
+  (`docs/display-and-vector-path.md`). Profile target is RVA23S64, not
+  the GCV shorthand — see the checklist in `docs/capability-matrix.md`.
+  **Wide-tile fork (prior art, 2026-12-16):** (a) Ara-style VLEN=4096
+  vector register file (binary VLA, huge regfile, sim-only in practice);
+  (b) XiangShan XSAI-style: integrated VLEN=128 control core plus a
+  separate matrix unit (CUTE/AMU via `mload/mma/mstore/mrelease`)
+  sharing a high-bandwidth L2 — the dedicated cache exists because the
+  shared port starves the tile, the same wall as our 2.02 cyc/beat DMA
+  floor. Decide (a) vs (b) before Tier 2 RTL; (c) the current MMIO
+  accelerator remains the Tier 0/1 baseline either way. XSAI is
+  MulanPSL-2.0 — prior art to learn from, not code to vendor.
 - **Memory:** unified LPDDR5X at 68/102/136 GB/s (Edge-A/B,
   Mobile-C profiles) — spec profiles, not measured.
 - **Coherence:** accelerator masters inside the coherence domain
@@ -116,7 +145,10 @@ Long-term target (profiles in `docs/capability-matrix.md`):
   (`docs/memory-coordination-engine.md`).
 - **Docking:** the same RVV binary scales from on-die VLEN to an
   external wide vector tile without recompilation
-  (`docs/unified-cpu-gpu-rvv.md`) — spec only.
+  (`docs/unified-cpu-gpu-rvv.md`) — spec only. Watch UCIe die-to-die
+  (XiangShan NoC multi-die tape-out, Bao talk) alongside CXL/TileLink
+  as the physical path; the binary claim needs the runtime-detection
+  half (hwprobe-style), not compile-time-only specialization.
 
 ### Non-goals
 

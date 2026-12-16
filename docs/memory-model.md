@@ -88,26 +88,39 @@ launches a draw, and confirms the accelerator's pixels land at
 fragments, zero error responses, full-word strobes only, and no duplicate
 pixels (distinct pixels written == write count).
 
-What that does **not** cover, and where the questions above still bite:
+Confirmed **in the SoC, with a real caching CPU**, by `docs/coherence-experiment.md`
+(corrected 2026-12-15): the accelerator draws 682 pixels and, under the strict
+all-probe Variant A test (CPU dirties six pixels, `fence`, GPU rewrites them,
+CPU re-reads), all six probes read **fresh** GPU values (exit 1011) in both
+placements — cached DRAM (InclusiveCache probes/invalidates dirty L1 lines on
+graphics Puts) and the uncached window (PMA bypass). An MMIO readback window
+in the wrapper is likewise verified on both placements (exit 16930). The
+earlier stale-read verdict (exit 1012) was an artifact of two block bugs — a
+rasterizer that never reset its scan position between triangles, and a wrapper
+beat-alignment error — not measured incoherence. The driver nevertheless
+keeps the conservative protocol (completion via MMIO status/IRQ, explicit
+ownership, uncached mapping where no invalidation path is proven): a `fence`
+orders accesses but does not evict dirty lines, and on hosts without snooping
+for accelerator masters "map it cached and fence" remains invalid.
 
-- Confirmed **in the SoC, with a real caching CPU**, by `docs/coherence-experiment.md`:
-  the accelerator draws 682 pixels, a cold CPU read returns them correctly, but
-  after the CPU writes six pixels and a `fence`, the GPU rewrites those same six
-  and the CPU **still reads its own values at all six**. Non-coherence is now a
-  measurement, not an assumption. Practical rule for the driver: before the CPU
-  reads memory an accelerator may have written, either map that buffer uncached or
-  invalidate the lines. A driver that spin-reads a flag in memory to detect
-  completion will hang or read stale data.
+Where the questions above still bite:
+
 - Same experiment, second finding: with `nMSHRs = 0` on this core, CPU-side bulk
   reads of a device-written buffer cost ~1000 cycles per cold access. Readback
   verification, `glReadPixels`-style paths, and any software post-processing of
   GPU output pay that, and it will dominate frame timing long before GPU write
   bandwidth does.
-- Completion is observed by polling. The `irq` output exists in RTL but no test
-  asserts a CPU actually receives it, so the interrupt half of the handoff is
-  still unproven.
-- Scan-out still reads the internal framebuffer model rather than the shared
-  DRAM buffer, so there are currently two copies of the image on the display
-  path - the exact thing the unified design argues against.
-- Write path is one outstanding, un-burstified 32-bit write. Fine for 640x480
-  (needs ~0.15 B/cycle); it is not the path to any bandwidth target.
+- Completion IRQ delivery is verified end-to-end in the SoC bare-metal test
+  (accel pin -> PLIC src 2 -> M-mode trap -> claim/complete -> W1C, exit 258);
+  the Linux-side UIO IRQ path now also PASSes in the Renode guest
+  (blocking UIO read, PLIC S-context, `sw/linux/uio`, 2026-12-16). IRQ
+  handling on real hardware is still pending.
+- Scan-out: a scanout reader peripheral (sequential TileLink Gets from FB
+  base+stride with count+checksum) verifies the single-copy display path in
+  simulation on both configs (2026-12-16). On the FPGA top, scan-out still
+  reads the internal framebuffer model (no DDR controller yet), so there are
+  two copies there — the exact thing the unified design argues against.
+- Graphics write path is one outstanding, un-burstified 32-bit write. Fine for
+  640x480 (needs ~0.15 B/cycle); it is not the path to any bandwidth target.
+  (The decode_kv DMA path is separate and multi-outstanding, measured at
+  2.02 cycles/16 B beat — see `docs/submission-perf-baseline.md`.)
