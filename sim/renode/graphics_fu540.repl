@@ -1,0 +1,6 @@
+using "platforms/cpus/sifive-fu540.repl"
+
+graphics: Python.PythonPeripheral @ sysbus 0x8000
+    size: 0x1000
+    initable: true
+    filename: "/home/palontologist/Downloads/dev/unified-rvv-gpu/sim/renode/graphics_linux.py"

@@ -67,6 +67,18 @@ scalar-one:
 scalar-baseline:
 	./run_scalar_baseline.sh
 
+# RVV functional spike (Spike simulator; also runs on the Ara Verilator
+# config once it builds — see docs/ara-rvv-spike.md). CASE 0=vadd 1=dot,
+# FIELD 1 reports vlenb as the plain exit code.
+SPIKE ?= spike
+rvv-spike-link:
+	$(CC) -O2 -Wall -march=rv64gcv_zvl128b_zicsr -mabi=lp64 -mcmodel=medany -ffreestanding -nostdlib -nostartfiles -T htif_min.ld crt0.S rvv_spike_test.c -o /tmp/rvv_spike_test.riscv
+	$(CC) -O2 -Wall -march=rv64gcv_zvl128b_zicsr -mabi=lp64 -mcmodel=medany -ffreestanding -nostdlib -nostartfiles -DCASE=1 -T htif_min.ld crt0.S rvv_spike_test.c -o /tmp/rvv_spike_dot.riscv
+
+rvv-spike-run: rvv-spike-link
+	$(SPIKE) --isa=rv64gcv_zvl1024b /tmp/rvv_spike_test.riscv
+	$(SPIKE) --isa=rv64gcv_zvl1024b /tmp/rvv_spike_dot.riscv
+
 # One-line summary over the now-fixed SimUART (~105 s wall: 115200 baud costs
 # roughly 2 s of wall time per character).
 perf-summary:
