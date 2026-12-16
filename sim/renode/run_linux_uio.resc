@@ -1,10 +1,13 @@
-# Linux UIO run: custom RV64 kernel (defconfig + UIO built-in + embedded
-# initramfs PID1 that execs /uio_hello) booted via OpenSBI fw_payload on
-# the FU540 Renode platform with the Python graphics peripheral at 0x8000.
+# Linux UIO run (single-hart): custom RV64 kernel (defconfig + UIO
+# built-in + embedded initramfs PID1 that execs /uio_hello) booted via
+# BBL (riscv-pk payload) on the 1-hart FU540 Renode platform
+# (sim/renode/graphics_fu540.repl) with the Python graphics peripheral
+# at 0x8000. Run from the repo root so @sim/renode/... resolves.
 #
 # Prereqs (built outside the repo, see docs/linux-uio-renode.md):
-#   fw_payload.elf  (OpenSBI + kernel Image with initramfs)
-#   hifive-unleashed-a00.dtb (patched: generic-uio node + reserved FB)
+#   bbl             (riscv-pk + kernel Image with embedded initramfs)
+#   hifive-unleashed-a00.dtb (patched: generic-uio node + reserved FB,
+#                     single CPU, legacy riscv,clint0 node)
 # Paths below default to ~/.tmp/opencode/renode_linux/; override via
 # environment variables FW_PAYLOAD / DTB on the renode command line:
 #   renode -e "FW_PAYLOAD=/path/fw_payload.elf" ... (or edit below).
@@ -20,7 +23,7 @@ showAnalyzer uart0
 macro reset
 """
     sysbus LoadELF $fw
-    sysbus LoadFdt $dtb 0x83000000 "earlyconsole mem=256M@0x80000000 uio_pdrv_genirq.of_id=generic-uio"
+    sysbus LoadFdt $dtb 0x83000000 "console=ttyS0,115200 earlycon loglevel=8 ignore_loglevel mem=256M@0x80000000 uio_pdrv_genirq.of_id=generic-uio"
     e51 SetRegister 11 0x83000000
 """
 runMacro $reset

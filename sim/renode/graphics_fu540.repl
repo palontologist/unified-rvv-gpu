@@ -1,4 +1,4 @@
-using "platforms/cpus/sifive-fu540.repl"
+using "sim/renode/sifive-fu540-1hart.repl"
 
 graphics: Python.PythonPeripheral @ sysbus 0x8000
     size: 0x1000
