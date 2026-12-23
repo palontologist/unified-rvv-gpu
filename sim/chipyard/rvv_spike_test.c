@@ -98,7 +98,7 @@ int main(void) {
             vl = __riscv_vsetvl_e32m1(N - i);
             vint32m1_t va = __riscv_vle32_v_i32m1(&A[i], vl);
             vint32m1_t vb = __riscv_vle32_v_i32m1(&B[i], vl);
-            acc = __riscv_vmacc_vv_i32m1(acc, va, vb, vl);
+            acc = __riscv_vmacc_vv_i32m1_tu(acc, va, vb, vl);
         }
         __riscv_vse32_v_i32m1(&C[0], acc, vmax);
         __asm__ volatile("fence" ::: "memory");
@@ -157,7 +157,7 @@ int main(void) {
             vl = __riscv_vsetvl_e32m1(N - i);
             vint32m1_t va = __riscv_vle32_v_i32m1(&A[i], vl);
             vint32m1_t vb = __riscv_vle32_v_i32m1(&B[i], vl);
-            acc = __riscv_vmacc_vv_i32m1(acc, va, vb, vl);
+            acc = __riscv_vmacc_vv_i32m1_tu(acc, va, vb, vl);
         }
         __riscv_vse32_v_i32m1(&C[0], acc, vmax);
         __asm__ volatile("fence" ::: "memory");
@@ -177,7 +177,7 @@ int main(void) {
             vl = __riscv_vsetvl_e32m1(N - i);
             vint32m1_t va = __riscv_vle32_v_i32m1(&A[i], vl);
             vint32m1_t vb = __riscv_vle32_v_i32m1(&B[i], vl);
-            acc = __riscv_vmacc_vv_i32m1(acc, va, vb, vl);
+            acc = __riscv_vmacc_vv_i32m1_tu(acc, va, vb, vl);
         }
         __riscv_vse32_v_i32m1(&C[0], acc, vmax);
         for (size_t e = 0; e < vmax; e++) {
@@ -208,7 +208,7 @@ int main(void) {
         for (size_t vl, i = 0; i < N; i += vl) {
             vl = __riscv_vsetvl_e32m1(N - i);
             vint32m1_t va = __riscv_vle32_v_i32m1(&A[i], vl);
-            acc = __riscv_vadd_vv_i32m1(acc, va, vl);
+            acc = __riscv_vadd_vv_i32m1_tu(acc, acc, va, vl);
         }
         vint32m1_t zero = __riscv_vmv_v_x_i32m1(0, vmax);
         vint32m1_t red = __riscv_vredsum_vs_i32m1_i32m1(acc, zero, vmax);
@@ -228,7 +228,7 @@ int main(void) {
             vl = __riscv_vsetvl_e32m1(N - i);
             vint32m1_t va = __riscv_vle32_v_i32m1(&A[i], vl);
             vint32m1_t vb = __riscv_vle32_v_i32m1(&B[i], vl);
-            acc = __riscv_vmacc_vv_i32m1(acc, va, vb, vl);
+            acc = __riscv_vmacc_vv_i32m1_tu(acc, va, vb, vl);
         }
         vint32m1_t zero = __riscv_vmv_v_x_i32m1(0, vmax);
         vint32m1_t red = __riscv_vredsum_vs_i32m1_i32m1(acc, zero, vmax);
